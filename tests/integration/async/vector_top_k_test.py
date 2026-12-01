@@ -241,8 +241,8 @@ class TestTopK:
     ):
         with pytest.raises(InvalidArgumentError) as exc_info:
             await project(session.query(_DS)).top_k(3).execute()
-        assert exc_info.value.result_code == ResultCode.INVALID_ARGUMENT
-        assert str(exc_info.value).startswith("Error -28: ")
+        assert exc_info.value.result_code == ResultCode.PARAMETER_ERROR
+        assert str(exc_info.value).startswith("Error 4: ")
         assert f"'{missing}'" in str(exc_info.value)
 
     async def test_two_keys_on_one_bin_are_refused(self, session):
@@ -254,5 +254,5 @@ class TestTopK:
                 .top_k(3)
                 .execute()
             )
-        assert exc_info.value.result_code == ResultCode.INVALID_ARGUMENT
+        assert exc_info.value.result_code == ResultCode.PARAMETER_ERROR
         assert "different bins" in str(exc_info.value)

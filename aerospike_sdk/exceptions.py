@@ -248,9 +248,8 @@ class InvalidArgumentError(AerospikeError, ValueError):
     catches it.
 
     Attributes:
-        result_code: ``ResultCode.INVALID_ARGUMENT`` (``-28``) for any refusal
-            of a Top-K query. ``ResultCode.PARAMETER_ERROR`` for refusals of
-            other operations, the code existing handlers match on.
+        result_code: ``ResultCode.PARAMETER_ERROR``, the code the server also
+            reports. The exception type tells the two origins apart.
 
     Example::
 
@@ -717,12 +716,10 @@ class CommitError(TransactionError):
 # connection loss) convert by that type before this map is consulted; the
 # client codes listed here are the ones that arrive on the generic client
 # error. PARAMETER_ERROR is shared by both origins, so the factory below picks
-# its type from the origin and this map does not list it; INVALID_ARGUMENT is
-# the client's alone.
+# its type from the origin and this map does not list it.
 
 _RC_TO_TYPE: dict[ResultCode, type[AerospikeError]] = {
     # Client-assigned codes
-    ResultCode.INVALID_ARGUMENT: InvalidArgumentError,
     ResultCode.TXN_FAILED: TransactionError,
     ResultCode.TXN_ALREADY_ABORTED: TransactionError,
     ResultCode.TXN_ALREADY_COMMITTED: TransactionError,
@@ -968,36 +965,6 @@ def _result_code_to_exception(
     )
 
 
-def _with_invalid_argument_code(exc: AerospikeError) -> AerospikeError:
-    """Give a client-refused argument the client's own ``INVALID_ARGUMENT`` code.
-
-    PNC reports every argument it refuses with ``PARAMETER_ERROR``, the code
-    the server uses as well. A caller that knows the refusal belongs to an
-    operation whose checks carry the client's code passes the converted
-    exception through here; anything else comes back untouched.
-    """
-    if (
-        type(exc) is not InvalidArgumentError
-        or exc.result_code != ResultCode.PARAMETER_ERROR
-    ):
-        return exc
-    message = str(exc)
-    # PNC renders the code into the message, so it has to change with it.
-    rendered = f"Error {int(ResultCode.PARAMETER_ERROR)}: "
-    if message.startswith(rendered):
-        message = f"Error {int(ResultCode.INVALID_ARGUMENT)}: {message[len(rendered):]}"
-    return InvalidArgumentError(
-        message,
-        result_code=ResultCode.INVALID_ARGUMENT,
-        in_doubt=exc.in_doubt,
-        node=exc.node,
-        iteration=exc.iteration,
-        sub_exceptions=exc.sub_exceptions,
-        base_message=exc.base_message,
-        hint=exc.hint,
-    )
-
-
 # ---------------------------------------------------------------------------
 # Boundary converter: PNC exception -> PSDK exception
 # ---------------------------------------------------------------------------
@@ -1119,8 +1086,3 @@ def _convert_pnc_exception(exc: Exception, *, hint: str | None = None) -> Aerosp
         )
 
     return AerospikeError(str(exc))
-
-
-def _convert_ranked_query_error(exc: Exception) -> AerospikeError:
-    """Convert a Top-K query's failure, giving a client refusal ``INVALID_ARGUMENT``."""
-    return _with_invalid_argument_code(_convert_pnc_exception(exc))

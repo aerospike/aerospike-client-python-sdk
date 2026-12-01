@@ -158,7 +158,7 @@ The rules for order keys:
 
 `k` runs from 1 to 1000. Because `k` is the whole result's size, a Top-K
 query refuses `limit()`, `chunk_size()`, and `with_no_bins()` with an
-`InvalidArgumentError` (`ResultCode.INVALID_ARGUMENT`), and so does a key query
+`InvalidArgumentError` (`ResultCode.PARAMETER_ERROR`), and so does a key query
 or a cluster with a node that cannot rank, including one that joins while the
 query streams. The sync builder has the same methods.
 

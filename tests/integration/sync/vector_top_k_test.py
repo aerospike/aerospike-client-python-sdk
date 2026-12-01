@@ -65,5 +65,5 @@ def test_key_the_projection_does_not_return_is_refused(session):
             .top_k(3)
             .execute()
         )
-    assert exc_info.value.result_code == ResultCode.INVALID_ARGUMENT
+    assert exc_info.value.result_code == ResultCode.PARAMETER_ERROR
     assert "'price'" in str(exc_info.value)

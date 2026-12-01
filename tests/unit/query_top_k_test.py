@@ -81,7 +81,7 @@ def _pnc_refusal() -> PncValueError:
 def _assert_refused(exc_info: pytest.ExceptionInfo, fragment: str) -> None:
     exc = exc_info.value
     assert type(exc) is InvalidArgumentError
-    assert exc.result_code == ResultCode.INVALID_ARGUMENT
+    assert exc.result_code == ResultCode.PARAMETER_ERROR
     assert fragment in str(exc)
     # A client-side refusal must not send the reader to a server setting.
     assert exc.hint is None
@@ -240,7 +240,7 @@ class TestBothDispatchBranches:
         with patch("aerospike_sdk.query_shared.filter_expression_from_ael_string", _server_compiled):
             with pytest.raises(AerospikeError) as exc_info:
                 await qb._execute_dataset_query()
-        assert exc_info.value.result_code == ResultCode.INVALID_ARGUMENT
+        assert exc_info.value.result_code == ResultCode.PARAMETER_ERROR
         client.query.assert_not_awaited()
         client.query_explain.assert_not_awaited()
         client.query_with_plan.assert_not_awaited()
@@ -270,7 +270,7 @@ class TestBothDispatchBranches:
         with patch("aerospike_sdk.query_shared.filter_expression_from_ael_string", _server_compiled):
             with pytest.raises(AerospikeError) as exc_info:
                 qb._execute_dataset_query_blocking()
-        assert exc_info.value.result_code == ResultCode.INVALID_ARGUMENT
+        assert exc_info.value.result_code == ResultCode.PARAMETER_ERROR
         client.query_blocking.assert_not_called()
         client.query_explain_blocking.assert_not_called()
         client.query_with_plan_blocking.assert_not_called()
@@ -278,17 +278,8 @@ class TestBothDispatchBranches:
 
 class TestPncRefusalCodes:
 
-    def test_only_a_ranked_query_renumbers_a_refusal(self):
-        unranked = _builder()._query_error_converter()(_pnc_refusal())
-        assert type(unranked) is InvalidArgumentError
-        assert unranked.result_code == ResultCode.PARAMETER_ERROR
-        ranked = _ranked(_builder())._query_error_converter()(_pnc_refusal())
-        assert type(ranked) is InvalidArgumentError
-        assert ranked.result_code == ResultCode.INVALID_ARGUMENT
-        assert str(ranked).startswith("Error -28: ")
-
     @pytest.mark.asyncio
-    async def test_async_refusal_mid_stream_takes_the_client_code(self):
+    async def test_async_refusal_mid_stream_is_typed(self):
         recordset = MagicMock()
         recordset._next_batch = AsyncMock(side_effect=_pnc_refusal())
         client = MagicMock()
@@ -297,9 +288,9 @@ class TestPncRefusalCodes:
         with pytest.raises(InvalidArgumentError) as exc_info:
             async for _ in stream:
                 pass
-        assert exc_info.value.result_code == ResultCode.INVALID_ARGUMENT
+        assert exc_info.value.result_code == ResultCode.PARAMETER_ERROR
 
-    def test_sync_refusal_mid_stream_takes_the_client_code(self):
+    def test_sync_refusal_mid_stream_is_typed(self):
         recordset = MagicMock()
         recordset.__iter__.side_effect = _pnc_refusal()
         client = MagicMock()
@@ -307,4 +298,4 @@ class TestPncRefusalCodes:
         stream = _ranked(_builder(client, sync=True)).execute()
         with pytest.raises(InvalidArgumentError) as exc_info:
             list(stream)
-        assert exc_info.value.result_code == ResultCode.INVALID_ARGUMENT
+        assert exc_info.value.result_code == ResultCode.PARAMETER_ERROR
