@@ -24,12 +24,15 @@ from decimal import Decimal
 from typing import Any
 
 # One alternation, tried left to right: a quoted literal (backslash escapes
-# honored), a block comment, a placeholder (group 1), or a ``?`` followed by a
-# digit (group 2), which is refused. A value substituted inside a literal or a
-# comment would land outside its own quotes, so those spans are skipped rather
-# than searched.
+# honored), a block comment, a regular expression after ``=~``, a placeholder
+# (group 1), or a ``?`` followed by a digit (group 2), which is refused. A
+# value substituted inside a literal or a comment would land outside its own
+# quotes, so those spans are skipped rather than searched; a regular
+# expression is skipped because ``?`` is its own syntax there (``ab?c``,
+# ``(?i)``) and a quote inside one does not open a literal.
 _TOKEN = re.compile(
     r"""'(?:[^'\\]|\\.)*'?|"(?:[^"\\]|\\.)*"?|/\*.*?(?:\*/|\Z)"""
+    r"""|=~\s*/(?:[^/\\]|\\.)*/?"""
     r"""|\?([A-Za-z_][A-Za-z0-9_]*)|(\?[0-9]+)""",
     re.DOTALL,
 )
@@ -136,9 +139,10 @@ class PreparedAel:
 
     A name is an ASCII letter or underscore followed by letters, digits or
     underscores, and is case-sensitive. A name may repeat. Text inside a
-    quoted literal or a ``/* ... */`` comment in the template is never treated
-    as a placeholder: a bound value brings its own quotes, so write
-    ``$.name == ?name``, not ``$.name == '?name'``.
+    quoted literal, a ``/* ... */`` comment or a regular expression
+    (``=~ /ab?c/``) in the template is never treated as a placeholder: a
+    bound value brings its own quotes, so write ``$.name == ?name``, not
+    ``$.name == '?name'``.
 
     The template is scanned once, here; reuse one instance across calls.
 
@@ -147,8 +151,8 @@ class PreparedAel:
 
     Raises:
         TypeError: If *template* is not a string.
-        ValueError: If a ``?`` outside quotes and comments is followed by a
-            digit, such as ``?0``, or a name runs into a non-ASCII letter or
+        ValueError: If a ``?`` outside quotes, comments and regular
+            expressions is followed by a digit, such as ``?0``, or a name runs into a non-ASCII letter or
             digit, such as ``?año``.
 
     Example::
@@ -264,7 +268,8 @@ class PreparedAel:
         extra = sorted(set(values).difference(self._required))
         if extra:
             problems.append(
-                "no placeholder outside quotes and comments named "
+                "no placeholder outside quotes, comments and regular "
+                "expressions named "
                 + ", ".join(["?" + n for n in extra]),
             )
         return ValueError(

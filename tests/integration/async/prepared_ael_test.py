@@ -153,6 +153,24 @@ async def test_placeholder_text_inside_a_literal_is_not_bound(session, people):
     assert await _names(await session.query(_DS).where(template, {"name": "cy"}).execute()) == {"cy"}
 
 
+@pytest.mark.parametrize(
+    ("pattern", "names"),
+    [
+        ("/^bo?b$/", {"bob"}),
+        ("/^(?i)BO?B$/", {"bob"}),
+        ("/^(?i:A)my?$/", {"amy"}),
+        ("/^[a-z']?ob$/", {"bob"}),
+        ("/^c\\/?y$/", {"cy"}),
+        ("/^AM?Y$/i", {"amy"}),
+    ],
+)
+async def test_regular_expression_beside_a_placeholder(session, people, pattern, names):
+    """``?`` inside a pattern is the pattern's own; the placeholder after it still binds."""
+    template = PreparedAel(f"$.name:STRING =~ {pattern} and $.age > ?min_age")
+    assert await _names(await session.query(_DS).where(template, {"min_age": 0}).execute()) == names
+    assert await _names(await session.query(_DS).where(template, {"min_age": 99}).execute()) == set()
+
+
 async def test_write_segment_where(session, people):
     is_named = PreparedAel("$.name == ?name")
     stream = await (

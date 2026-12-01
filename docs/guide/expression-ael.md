@@ -246,6 +246,9 @@ Things to know:
 - **Do not quote a placeholder.** The bound value brings its own quotes. Text
   inside a quoted literal or a `/* ... */` comment is never a placeholder, so
   `'?name'` stays the five characters `?name`.
+- **A regular expression is left alone.** In `$.name:STRING =~ /ab?c/i` the
+  `?` belongs to the pattern, so nothing between the slashes is a placeholder
+  and a pattern cannot take a bound value.
 - **Types are strict, as they are on the server.** `$.price > 2` matches
   nothing against a float bin, so a `float` always binds with a decimal point
   and an `int` never does. Pass the type the bin holds.

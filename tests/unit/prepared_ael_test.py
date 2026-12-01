@@ -96,7 +96,7 @@ class TestPlaceholders:
             PreparedAel("$.a == ?a and $.b == ?b and $.c == ?c").bind(a=1)
 
     def test_extra_names_raise(self):
-        with pytest.raises(ValueError, match=r"no placeholder outside quotes and comments named \?b, \?c$"):
+        with pytest.raises(ValueError, match=r"no placeholder outside quotes, comments and regular expressions named \?b, \?c$"):
             PreparedAel("$.a == ?a").bind(a=1, c=3, b=2)
 
     def test_misspelled_name_reports_both_sides(self):
@@ -138,7 +138,7 @@ class TestQuotedAndCommentedText:
         assert PreparedAel(template).bind() == template
 
     def test_quoted_placeholder_with_a_value_raises(self):
-        with pytest.raises(ValueError, match=r"no placeholder outside quotes and comments named \?name"):
+        with pytest.raises(ValueError, match=r"no placeholder outside quotes, comments and regular expressions named \?name"):
             PreparedAel("$.name == '?name'").bind(name="Tim")
 
     def test_placeholder_after_a_literal_still_binds(self):
@@ -152,6 +152,56 @@ class TestQuotedAndCommentedText:
         assert PreparedAel("$.q == 'is it 2?3' and $.a == ?n").bind(n=1) == (
             "$.q == 'is it 2?3' and $.a == 1"
         )
+
+
+class TestRegularExpressions:
+    """``?`` is regular-expression syntax, and a quote inside one opens no literal."""
+
+    @pytest.mark.parametrize(
+        "template",
+        [
+            "$.v:STRING =~ /ab?cd/",
+            "$.v:STRING =~ /AB?CD/i",
+            "$.v:STRING =~ /(?i)AB?cd/",
+            "$.v:STRING =~ /(?i:ac)d/",
+            "$.v:STRING =~/ab?cd/",
+            "$.v:STRING =~   /ab?cd/",
+            "$.v:STRING =~\n/ab?cd/",
+            "$.v:STRING =~ /a\\/?c?d/",
+            "$.v:STRING =~ /a(\\/\\*)?c?d/",
+            "$.v:STRING =~ /a'?c?d/",
+            '$.v:STRING =~ /a"?c?d/',
+            "$.v:STRING =~ /v?2/",
+            "$.v:STRING =~ /ac?d/ims",
+            "$.v:STRING =~ /unterminated ?name",
+        ],
+    )
+    def test_question_mark_inside_is_plain_text(self, template):
+        assert PreparedAel(template).bind() == template
+
+    @pytest.mark.parametrize(
+        ("template", "bound"),
+        [
+            ("$.v:STRING =~ /ab?cd/ and $.n == ?n", "$.v:STRING =~ /ab?cd/ and $.n == 7"),
+            ("$.n == ?n and $.v:STRING =~ /ab?cd/i", "$.n == 7 and $.v:STRING =~ /ab?cd/i"),
+            ("$.v:STRING =~ /it's?/ and $.n == ?n", "$.v:STRING =~ /it's?/ and $.n == 7"),
+            ('$.v:STRING =~ /say "x?/ and $.n == ?n', '$.v:STRING =~ /say "x?/ and $.n == 7'),
+            ("$.v:STRING =~ /a\\/b?c/ and $.n == ?n", "$.v:STRING =~ /a\\/b?c/ and $.n == 7"),
+            ("$.a:STRING =~ /x?y/ or $.b:STRING =~ /p?q/ or $.n == ?n", "$.a:STRING =~ /x?y/ or $.b:STRING =~ /p?q/ or $.n == 7"),
+        ],
+    )
+    def test_placeholder_beside_a_regular_expression_binds(self, template, bound):
+        assert PreparedAel(template).bind(n=7) == bound
+
+    def test_division_is_not_a_regular_expression(self):
+        assert PreparedAel("$.a / ?d > 1 and $.b / ?d < 9").bind(d=2) == "$.a / 2 > 1 and $.b / 2 < 9"
+
+    def test_slash_star_after_the_match_operator_opens_a_pattern_not_a_comment(self):
+        template = PreparedAel("$.v:STRING =~ /*x?y/ and $.n == ?n")
+        assert template.bind(n=7) == "$.v:STRING =~ /*x?y/ and $.n == 7"
+
+    def test_match_operator_inside_a_literal_starts_nothing(self):
+        assert PreparedAel("$.s == '=~ /' and $.n == ?n").bind(n=7) == "$.s == '=~ /' and $.n == 7"
 
 
 class TestStringLiterals:
