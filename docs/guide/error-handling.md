@@ -13,6 +13,7 @@ AerospikeError
 │   ├── AuthenticationError
 │   └── AuthorizationError
 ├── GenerationError
+├── InvalidArgumentError
 ├── InvalidNamespaceError
 ├── InvalidNodeError
 ├── BackoffError
@@ -48,6 +49,14 @@ covers `BinExistsError`, `BinNotFoundError`, `BinTypeError`, and
 `BinOpInvalidError`), or a leaf class for a specific outcome. The
 secondary-index base is named `SecondaryIndexError` rather than `IndexError` so
 it does not shadow Python's built-in `IndexError`.
+
+`InvalidArgumentError` is raised when a check the client makes before sending
+an operation fails, such as a Top-K `k` outside 1 to 1000. It carries
+`ResultCode.PARAMETER_ERROR`. A server that rejects an argument reports the
+same code on a plain `AerospikeError`, so the exception type tells the two
+apart. Other argument checks raise a built-in `ValueError` or `TypeError` with
+no result code. `InvalidArgumentError` is also a `ValueError`, so an existing
+`except ValueError` handler catches it.
 
 Import from the top-level package:
 

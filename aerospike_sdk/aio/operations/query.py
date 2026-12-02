@@ -1179,6 +1179,11 @@ class _SingleKeyWriteSegment(_SingleKeyWriteSegmentBase, WriteSegmentBuilder):
         if on_error is not None:
             self._promote()
             return await self._qb.execute(on_error)  # type: ignore[union-attr]
+        # A write verb with nothing to write is refused by the builder, so
+        # every route reports it the same way.
+        if not self._ops and self._op_type_fast in _QueryBuilderBase._WRITES_REQUIRING_OPERATIONS:
+            self._promote()
+            return await self._qb.execute(on_error)  # type: ignore[union-attr]
         # A per-call durable-delete override or chain default needs the slow
         # path: the bypass hands PNC the cached policy as-is, and only
         # QueryBuilder.execute() resolves those onto a per-call policy.

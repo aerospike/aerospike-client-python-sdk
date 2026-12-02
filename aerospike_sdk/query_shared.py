@@ -144,7 +144,12 @@ from aerospike_sdk.policy.policy_mapper import (
     to_read_policy,
     to_write_policy,
 )
-from aerospike_sdk.server_filter import bind_ael_params, filter_expression_from_ael_string
+from aerospike_sdk.prepared_ael import PreparedAel
+from aerospike_sdk.server_filter import (
+    bind_ael_params,
+    bind_prepared_ael_params,
+    filter_expression_from_ael_string,
+)
 from aerospike_sdk.error_strategy import (
     ErrorHandler,
     OnError,
@@ -155,6 +160,7 @@ from aerospike_sdk.implicit_txn import (
     implicit_txn_enabled,
 )
 from aerospike_sdk.exceptions import (
+    AerospikeError,
     _convert_pnc_exception,
     _result_code_to_exception,
 )
@@ -442,6 +448,11 @@ class _QueryBuilderBase:
     # a soft "no-op" outcome.
     _WRITES_REQUIRING_EXISTING_KEY = frozenset({"update", "replace_if_exists"})
 
+    # Write verbs that are meaningless without at least one bin operation.
+    # Delete, touch, exists and UDF segments legitimately carry none.
+    _WRITES_REQUIRING_OPERATIONS = frozenset(
+        {"upsert", "insert", "update", "replace", "replace_if_exists"})
+
     # Class-level defaults for always-virgin-at-init fields. Reads fall
     # through here until a chained method sets the instance attribute,
     # eliminating ~17 attribute writes per `session.query(key)` /
@@ -474,6 +485,9 @@ class _QueryBuilderBase:
     _operations_retryable: bool = True
     # Puts queued ahead of ``_operations``; see ``_OperationSpec.put_bins``.
     _put_bins: Optional[Dict[str, Any]] = None
+    # Verb of the first write segment closed with no operations; reported
+    # by ``_finalize_chain`` so the error surfaces at the terminal.
+    _empty_write_verb: Optional[str] = None
     _default_filter_expression: Optional[FilterExpression] = None
     _default_ttl_seconds: Optional[int] = None
     _udf_package: Optional[str] = None
@@ -950,11 +964,14 @@ class _QueryBuilderBase:
     def where(self, expression: str, *params: Any) -> QueryBuilder: ...
 
     @overload
+    def where(self, expression: PreparedAel, *params: Any) -> QueryBuilder: ...
+
+    @overload
     def where(self, expression: FilterExpression) -> QueryBuilder: ...
 
     def where(
         self,
-        expression: Union[str, FilterExpression],
+        expression: Union[str, PreparedAel, FilterExpression],
         *params: Any,
     ) -> Self:
         """Apply a server-side filter for dataset queries or keyed reads that support it.
@@ -963,27 +980,42 @@ class _QueryBuilderBase:
         :class:`~aerospike_native.FilterExpression` when constructing filters
         programmatically.
 
-        Supplying *params* interpolates them into the template with printf
-        syntax. Only trusted values belong here — interpolation does not quote
-        or escape, so it is no safer than an f-string.
+        *params* bind in one of two ways, chosen by the type of *expression*:
+
+        - A :class:`~aerospike_sdk.PreparedAel` template takes one mapping of
+          placeholder name to value and binds each value as a typed AEL
+          literal, quoted and escaped. Use it for any value the application
+          did not write itself.
+        - A plain string is a printf template. Interpolation does not quote or
+          escape, so it is no safer than an f-string; only trusted values
+          belong there.
 
         Args:
-            expression: AEL string or ``FilterExpression``.
-            *params: Values for printf placeholders in an AEL template.
+            expression: AEL string, ``PreparedAel`` template or
+                ``FilterExpression``.
+            *params: One mapping of placeholder name to value for a
+                ``PreparedAel``, or the printf values for a string.
 
         Returns:
             This builder for chaining.
 
         Raises:
-            TypeError: If *params* accompany a ``FilterExpression``.
-            ValueError: If the template is not a valid printf format string,
-                or ``where`` has already been called for this operation.
+            TypeError: If *params* accompany a ``FilterExpression``, the
+                values for a ``PreparedAel`` are not one mapping, or a value
+                has no AEL literal (``None`` in either form).
+            ValueError: If a ``PreparedAel`` cannot bind the values, the
+                string is not a valid printf format string, or ``where`` has
+                already been called for this operation.
 
         Example::
 
+            by_status = PreparedAel("$.status == ?status and $.score > ?min_score")
+
+            qb = session.query(ds).where(
+                by_status, {"status": status, "min_score": min_score},
+            )
             qb = session.query(ds).where("$.status == 'active'")
             qb = session.query(ds).where("$.score > %d", min_score)
-            qb = session.query(ds).where(f"$.score > {min_score}")
 
         See Also:
             :meth:`default_where`: Default filter for chained operations without their own.
@@ -1258,10 +1290,11 @@ class _QueryBuilderBase:
             This builder for chaining.
 
         Raises:
-            AerospikeError: ``ResultCode.PARAMETER_ERROR`` on a key query. At
+            InvalidArgumentError: ``ResultCode.PARAMETER_ERROR`` on a key query. At
                 execute, also when :meth:`top_k` is missing, when combined
                 with :meth:`limit`, :meth:`chunk_size` or :meth:`with_no_bins`,
-                or when a node cannot rank.
+                or when a node cannot rank, including one that joins while
+                the query streams.
 
         See Also:
             :meth:`then_order_by`: Second key, compared when the first ties.
@@ -1274,8 +1307,8 @@ class _QueryBuilderBase:
     def then_order_by(self, bin_name: str, data_type: BinDataType, order: Order) -> Self:
         """Add a tie-breaking key, compared only when the earlier key ties.
 
-        A query takes at most two keys, on different bins. Called with no
-        earlier :meth:`order_by`, this key becomes the first.
+        A query takes at most two keys, on different bins, and the first comes
+        from :meth:`order_by`, so this must follow it.
 
         Example::
 
@@ -1297,18 +1330,19 @@ class _QueryBuilderBase:
             This builder for chaining.
 
         Raises:
-            AerospikeError: ``ResultCode.PARAMETER_ERROR`` on a key query, or
-                at execute for a third key or a repeated bin.
+            InvalidArgumentError: ``ResultCode.PARAMETER_ERROR`` on a key query or
+                with no earlier :meth:`order_by`, or at execute for a third
+                key or a repeated bin.
 
         See Also:
             :meth:`order_by`: First key, replacing any set before.
         """
         self._reject_top_k_on_key_query()
-        key = (bin_name, data_type, order)
         if self._order_keys is None:
-            self._order_keys = [key]
-        else:
-            self._order_keys.append(key)
+            self._raise_top_k_conflict(
+                "then_order_by(...) needs an earlier order_by(...), which sets the first key"
+            )
+        self._order_keys.append((bin_name, data_type, order))
         return self
 
     def top_k(self, k: int) -> Self:
@@ -1334,7 +1368,7 @@ class _QueryBuilderBase:
             This builder for chaining.
 
         Raises:
-            AerospikeError: ``ResultCode.PARAMETER_ERROR`` on a key query or
+            InvalidArgumentError: ``ResultCode.PARAMETER_ERROR`` on a key query or
                 when ``k`` is outside 1 to 1000, or at execute when no
                 :meth:`order_by` key is set.
 
@@ -1387,7 +1421,11 @@ class _QueryBuilderBase:
             )
         sdk_client = self._sdk_client
         if sdk_client is not None and not sdk_client.supports_query_top_k:
-            self._raise_top_k_conflict("Top-K is not supported by all nodes in the cluster")
+            # PNC refuses the same cluster, with this message, when a node that
+            # cannot rank joins mid-query; both refusals must look alike.
+            self._raise_top_k_conflict(
+                "order_by/top_k is not supported by all nodes in the cluster"
+            )
         keys = cast(List[Tuple[str, BinDataType, Order]], self._order_keys)
         statement.set_order_by(*keys[0])
         for key in keys[1:]:
@@ -1495,11 +1533,14 @@ class _QueryBuilderBase:
     def default_where(self, expression: str, *params: Any) -> QueryBuilder: ...
 
     @overload
+    def default_where(self, expression: PreparedAel, *params: Any) -> QueryBuilder: ...
+
+    @overload
     def default_where(self, expression: FilterExpression) -> QueryBuilder: ...
 
     def default_where(
         self,
-        expression: Union[str, FilterExpression],
+        expression: Union[str, PreparedAel, FilterExpression],
         *params: Any,
     ) -> Self:
         """Set a filter applied to any chained operation that does not call :meth:`where`.
@@ -1523,16 +1564,18 @@ class _QueryBuilderBase:
             # second upsert inherit default_where.
 
         Args:
-            expression: AEL string or ``FilterExpression``.
-            *params: Values for printf placeholders in an AEL template. See
-                :meth:`where` for the interpolation contract.
+            expression: AEL string, ``PreparedAel`` template or
+                ``FilterExpression``.
+            *params: One mapping for a ``PreparedAel``, or printf values. See
+                :meth:`where` for the two binding forms.
 
         Returns:
             This builder for chaining.
 
         Raises:
-            TypeError: If *params* accompany a ``FilterExpression``.
-            ValueError: If the template is not a valid printf format string.
+            TypeError: If *params* accompany a ``FilterExpression``, or a
+                value has no AEL literal.
+            ValueError: If the values cannot be bound into the template.
 
         See Also:
             :meth:`where`: Per-operation filter on the current operation.
@@ -1718,6 +1761,13 @@ class _QueryBuilderBase:
             keys = self._keys
         else:
             return
+        if (
+            not self._operations
+            and not self._put_bins
+            and self._op_type in self._WRITES_REQUIRING_OPERATIONS
+            and self._empty_write_verb is None
+        ):
+            self._empty_write_verb = self._op_type
         if self._usage_on:
             self._collect_segment_usage()
 
@@ -1769,8 +1819,18 @@ class _QueryBuilderBase:
         Called by every terminal that dispatches specs. Defaults resolve here
         rather than per segment so a ``default_*`` verb also covers segments
         closed before it was called. Safe to call more than once.
+
+        Raises:
+            AerospikeError: With ``PARAMETER_ERROR`` when a write segment
+                carries no operations. Nothing in the chain is sent.
         """
         self._finalize_current_spec()
+        if self._empty_write_verb is not None:
+            raise AerospikeError(
+                f"{self._empty_write_verb}() has no bins to write: add at least "
+                "one bin with put() or bin() before execute()",
+                result_code=ResultCode.PARAMETER_ERROR,
+            )
         if (
             self._default_filter_expression is not None
             or self._default_where_ael is not None
@@ -4941,55 +5001,77 @@ class _BinWriteSteps(Generic[_W]):
 
     def select_from(
         self,
-        expression: Union[str, FilterExpression],
-        *,
+        expression: Union[str, PreparedAel, FilterExpression],
+        *params: Any,
         ignore_eval_failure: bool = False,
     ) -> _W:
-        """Read a computed value into this bin using an AEL expression."""
+        """Read a computed value into this bin using an AEL expression.
+
+        Pass a :class:`~aerospike_sdk.PreparedAel` template and one mapping of
+        placeholder name to value to bind typed AEL literals; a plain string
+        takes no params.
+        """
         parent = self._parent
         flags = ExpReadFlags.EVAL_NO_FAIL if ignore_eval_failure else ExpReadFlags.DEFAULT
-        expr = parent._expression_from_ael_string_for_ops(expression)
+        expr = parent._expression_from_ael_string_for_ops(
+            bind_prepared_ael_params(expression, params),
+        )
         return parent.add_operation(ExpOperation.read(self._bin, expr, flags))
 
     def insert_from(
         self,
-        expression: Union[str, FilterExpression],
-        *,
+        expression: Union[str, PreparedAel, FilterExpression],
+        *params: Any,
         ignore_op_failure: bool = False,
         ignore_eval_failure: bool = False,
         delete_if_null: bool = False,
     ) -> _W:
-        """Write expression result only if bin does not already exist."""
+        """Write expression result only if bin does not already exist.
+
+        Pass a :class:`~aerospike_sdk.PreparedAel` template and one mapping of
+        placeholder name to value to bind typed AEL literals; a plain string
+        takes no params.
+        """
         return self._exp_write(
-            expression, ExpWriteFlags.CREATE_ONLY,
+            bind_prepared_ael_params(expression, params), ExpWriteFlags.CREATE_ONLY,
             ignore_op_failure, ignore_eval_failure, delete_if_null,
         )
 
     def update_from(
         self,
-        expression: Union[str, FilterExpression],
-        *,
+        expression: Union[str, PreparedAel, FilterExpression],
+        *params: Any,
         ignore_op_failure: bool = False,
         ignore_eval_failure: bool = False,
         delete_if_null: bool = False,
     ) -> _W:
-        """Write expression result only if bin already exists."""
+        """Write expression result only if bin already exists.
+
+        Pass a :class:`~aerospike_sdk.PreparedAel` template and one mapping of
+        placeholder name to value to bind typed AEL literals; a plain string
+        takes no params.
+        """
         return self._exp_write(
-            expression, ExpWriteFlags.UPDATE_ONLY,
+            bind_prepared_ael_params(expression, params), ExpWriteFlags.UPDATE_ONLY,
             ignore_op_failure, ignore_eval_failure, delete_if_null,
         )
 
     def upsert_from(
         self,
-        expression: Union[str, FilterExpression],
-        *,
+        expression: Union[str, PreparedAel, FilterExpression],
+        *params: Any,
         ignore_op_failure: bool = False,
         ignore_eval_failure: bool = False,
         delete_if_null: bool = False,
     ) -> _W:
-        """Write expression result, creating or overwriting the bin."""
+        """Write expression result, creating or overwriting the bin.
+
+        Pass a :class:`~aerospike_sdk.PreparedAel` template and one mapping of
+        placeholder name to value to bind typed AEL literals; a plain string
+        takes no params.
+        """
         return self._exp_write(
-            expression, ExpWriteFlags.DEFAULT,
+            bind_prepared_ael_params(expression, params), ExpWriteFlags.DEFAULT,
             ignore_op_failure, ignore_eval_failure, delete_if_null,
         )
 
@@ -6143,8 +6225,8 @@ class QueryBinBuilder(_WriteVerbs[_WriteSegmentBuilderBase], Generic[_T]):
 
     def select_from(
         self,
-        expression: Union[str, FilterExpression],
-        *,
+        expression: Union[str, PreparedAel, FilterExpression],
+        *params: Any,
         ignore_eval_failure: bool = False,
     ) -> _T:
         """Read a computed value into this bin using an AEL expression.
@@ -6152,7 +6234,10 @@ class QueryBinBuilder(_WriteVerbs[_WriteSegmentBuilderBase], Generic[_T]):
         The result appears as a virtual bin in the returned record.
 
         Args:
-            expression: AEL string or pre-built FilterExpression.
+            expression: AEL string, ``PreparedAel`` template or pre-built
+                FilterExpression.
+            *params: One mapping of placeholder name to value for a
+                ``PreparedAel`` template; a plain string takes none.
             ignore_eval_failure: If True, silently return None when the
                 expression cannot be evaluated (e.g. missing bin).
 
@@ -6160,6 +6245,7 @@ class QueryBinBuilder(_WriteVerbs[_WriteSegmentBuilderBase], Generic[_T]):
             The parent builder for method chaining.
         """
         flags = ExpReadFlags.EVAL_NO_FAIL if ignore_eval_failure else ExpReadFlags.DEFAULT
+        expression = bind_prepared_ael_params(expression, params)
         if isinstance(expression, str):
             expr = self._parent._filter_expression_from_ael(expression)  # type: ignore[union-attr]
         else:

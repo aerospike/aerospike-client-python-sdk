@@ -276,6 +276,43 @@ class InvalidNamespaceError(AerospikeError):
 
 
 # ---------------------------------------------------------------------------
+# Argument validation
+# ---------------------------------------------------------------------------
+
+class InvalidArgumentError(AerospikeError, ValueError):
+    """Raised when a check the client makes before sending an operation fails.
+
+    The server never saw the request, so the failure is never in doubt. When
+    the server is the one that rejects an argument, a plain
+    :class:`AerospikeError` carries ``ResultCode.PARAMETER_ERROR``.
+
+    This type covers the refusals that carry a result code. Other argument
+    checks raise a plain built-in :exc:`ValueError` or :exc:`TypeError`. It is
+    also a :exc:`ValueError`, so an existing ``except ValueError`` handler
+    catches it.
+
+    Attributes:
+        result_code: ``ResultCode.PARAMETER_ERROR``, the code the server also
+            reports. The exception type tells the two origins apart.
+
+    Example::
+
+        try:
+            query = (
+                session.query(products)
+                .order_by("price", BinDataType.DOUBLE, Order.ASC)
+                .top_k(5000)
+            )
+        except InvalidArgumentError:
+            ...  # k is outside 1 to 1000; fix the call, do not retry
+
+    See Also:
+        :class:`AerospikeError`: Carries ``ResultCode.PARAMETER_ERROR`` when
+            the server rejects an argument.
+    """
+
+
+# ---------------------------------------------------------------------------
 # Security
 # ---------------------------------------------------------------------------
 
@@ -718,10 +755,12 @@ class CommitError(TransactionError):
 # ---------------------------------------------------------------------------
 
 # Codes without a meaningfully distinct handling story (for example
-# INVALID_GEOJSON, PARAMETER_ERROR) fall through to AerospikeError. Client-side
-# failures with their own exception type (timeouts, connection loss) convert
-# by that type before this map is consulted; the client codes listed here are
-# the ones that arrive on the generic client error.
+# INVALID_GEOJSON, a server-reported PARAMETER_ERROR) fall through to
+# AerospikeError. Client-side failures with their own exception type (timeouts,
+# connection loss) convert by that type before this map is consulted; the
+# client codes listed here are the ones that arrive on the generic client
+# error. PARAMETER_ERROR is shared by both origins, so the factory below picks
+# its type from the origin and this map does not list it.
 
 _RC_TO_TYPE: dict[ResultCode, type[AerospikeError]] = {
     # Client-assigned codes
@@ -927,7 +966,11 @@ def _result_code_to_exception(
     per-code guidance describes server-side conditions, so a client-side
     failure carries only an explicit ``hint``.
     """
-    cls = _RC_TO_TYPE.get(result_code, AerospikeError)
+    # The server and the client share this code, so the origin picks the type.
+    if result_code == ResultCode.PARAMETER_ERROR and not from_server:
+        cls: type[AerospikeError] = InvalidArgumentError
+    else:
+        cls = _RC_TO_TYPE.get(result_code, AerospikeError)
     # A row-level failure arrives as a bare code; the code's descriptive string
     # is then both the message and the base message, as it is for a server
     # failure that reaches this layer already rendered.
