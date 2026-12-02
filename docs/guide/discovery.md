@@ -46,9 +46,9 @@ connect and no seed is left to try, `connect()` raises `SeedDiscoveryError`.
 | Provider | Finds seeds from | Refreshes |
 |---|---|---|
 | `StaticSeedCandidateProvider` | a fixed list | never |
-| `DnsSeedCandidateProvider` | A or SRV records | on the cluster tend task |
-| `AwsEc2TagSeedCandidateProvider` | running EC2 instances matching tag filters | on the cluster tend task |
-| a `SeedCandidateProvider` subclass | your code | on a background thread |
+| `DnsSeedCandidateProvider` | A or SRV records | in either execution mode |
+| `AwsEc2TagSeedCandidateProvider` | running EC2 instances matching tag filters | in thread mode only |
+| a `SeedCandidateProvider` subclass | your code | on a background thread of its own |
 
 `DnsSeedCandidateProvider` sends its queries to `servers`, or else to the
 `nameserver` entries of `/etc/resolv.conf`. Windows has no such file, so on
@@ -101,18 +101,39 @@ cluster_def = ClusterDefinition("10.0.0.1", 3000).with_seed_discovery(
 
 ### Execution mode
 
-Each provider runs in one place in this client: DNS and AWS refresh on the
-cluster tend task, within `tend_refresh_deadline`, and a `SeedCandidateProvider`
-subclass refreshes on its own thread, within `refresh_timeout`. The
-`execution_mode` argument therefore only checks: `DiscoveryExecutionMode.TEND`
-with a Python provider, or `THREAD` with DNS or AWS, raises `AerospikeError`
-with `ResultCode.PARAMETER_ERROR`. Leave it unset to take the provider's own.
+The `execution_mode` argument chooses where the periodic refreshes run:
+
+- `DiscoveryExecutionMode.THREAD`, the default, runs them on a background task
+  of the client, apart from the cluster tend. A refresh may take up to
+  `refresh_timeout`.
+- `DiscoveryExecutionMode.TEND` runs them on the cluster tend task. A refresh
+  must finish within `tend_refresh_deadline`, so that it cannot hold up the
+  tend.
+
+A built-in provider's own `timeout` (2 s by default) may not exceed the limit
+of the mode it runs in, or `connect()` fails. In tend mode, lower it to fit
+the deadline:
+
+```python
+from aerospike_sdk import ClusterDefinition, DiscoveryExecutionMode, DnsSeedCandidateProvider
+
+cluster_def = ClusterDefinition(hosts=[]).with_seed_discovery(
+    DnsSeedCandidateProvider(["seeds.prod.example.com"], timeout=80),
+    execution_mode=DiscoveryExecutionMode.TEND,
+)
+```
+
+The AWS provider runs in thread mode only: `TEND` with it raises
+`AerospikeError` with `ResultCode.PARAMETER_ERROR`. A `SeedCandidateProvider`
+subclass always computes on its own thread; in tend mode the tend task takes
+that thread's latest result.
 
 | Setting | Default | Applies to |
 |---|---|---|
+| `execution_mode` | `THREAD` | every periodic provider |
 | `refresh_interval` | 30 s | every periodic provider; at least the tend interval |
-| `refresh_timeout` | 10 s | `SeedCandidateProvider` subclasses |
-| `tend_refresh_deadline` | 100 ms | providers on the tend task; at most half the tend interval |
+| `refresh_timeout` | 10 s | refreshes in thread mode |
+| `tend_refresh_deadline` | 100 ms | refreshes in tend mode; at most half the tend interval |
 
 ## Address translation
 
@@ -177,7 +198,7 @@ system:
     discovery:
       provider: dns              # static (default), dns or aws-tags
       merge_policy: discovery_only
-      execution_mode: tend       # checked like the argument in code
+      execution_mode: tend       # thread (default) or tend
       refresh_interval_ms: 30000
       refresh_timeout_ms: 10000
       tend_refresh_deadline_ms: 100

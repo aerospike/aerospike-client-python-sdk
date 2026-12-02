@@ -234,7 +234,7 @@ class SystemSettings:
 
         Raises:
             AerospikeError: With ``PARAMETER_ERROR``, if the discovery
-                execution mode is not the one its provider runs in.
+                execution mode is one its provider does not run in.
         """
         self.discovery.apply_to(policy)
         self.translation.apply_to(policy)

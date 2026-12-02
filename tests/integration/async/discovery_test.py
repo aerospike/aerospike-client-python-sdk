@@ -21,8 +21,10 @@ from http.server import BaseHTTPRequestHandler, HTTPServer
 import pytest
 
 from aerospike_sdk import (
+    AerospikeError,
     ClusterDefinition,
     DiscoveryExecutionMode,
+    DnsSeedCandidateProvider,
     Host,
     SeedCandidateProvider,
     SeedDiscoveryError,
@@ -72,6 +74,30 @@ class TestSeedCandidateProvider:
             assert cluster.node_names()
         assert registry.contexts[0].tend_iteration == 0
         assert [str(h) for h in registry.contexts[0].configured_seeds] == [_UNREACHABLE]
+
+    async def test_python_provider_in_tend_mode_supplies_the_seeds(
+        self, aerospike_host, make_cluster_definition,
+    ):
+        registry = SeedRegistry(_seed(aerospike_host))
+        cd = make_cluster_definition(_UNREACHABLE).with_seed_discovery(
+            registry,
+            merge_policy=SeedMergePolicy.DISCOVERY_ONLY,
+            execution_mode=DiscoveryExecutionMode.TEND,
+        )
+        async with cd.connect() as cluster:
+            assert cluster.node_names()
+
+    async def test_tend_mode_holds_the_provider_timeout_to_the_tend_deadline(
+        self, make_cluster_definition,
+    ):
+        provider = DnsSeedCandidateProvider(
+            ["seeds.example.com"], servers=["127.0.0.1:53"], timeout=200,
+        )
+        cd = make_cluster_definition(_UNREACHABLE).with_seed_discovery(
+            provider, execution_mode=DiscoveryExecutionMode.TEND,
+        )
+        with pytest.raises(AerospikeError, match="tend refresh deadline 100"):
+            await cd.connect()
 
     async def test_a_failed_provider_with_no_seeds_left_is_a_seed_discovery_error(self):
         cd = ClusterDefinition(hosts=[]).with_seed_discovery(RegistryDown())

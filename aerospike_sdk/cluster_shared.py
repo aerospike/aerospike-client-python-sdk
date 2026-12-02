@@ -731,23 +731,23 @@ class ClusterDefinitionBase:
                 replace the list after connect; ``DISCOVERY_ONLY`` uses the
                 provider's alone, falling back to this definition's whenever
                 the provider returns none.
-            execution_mode: Checked, not chosen: each provider runs in one
-                mode in this client (see :class:`DiscoveryExecutionMode`).
-                ``None`` takes the provider's own.
+            execution_mode: Where periodic refreshes run (see
+                :class:`DiscoveryExecutionMode`): ``THREAD`` (the default), a
+                background task apart from the cluster tend, or ``TEND``, the
+                cluster tend task. The AWS provider runs in ``THREAD`` only.
             refresh_interval: Time between periodic refreshes. Default 30
                 seconds; at least the tend interval.
-            refresh_timeout: Time one refresh of a
-                :class:`~aerospike_native.SeedCandidateProvider` subclass may
-                take before its result is discarded. Default 10 seconds.
-            tend_refresh_deadline: Time one refresh on the cluster tend task
-                may take. Default 100 ms; at most half the tend interval.
+            refresh_timeout: Time one refresh in ``THREAD`` mode may take
+                before its result is discarded. Default 10 seconds.
+            tend_refresh_deadline: Time one refresh in ``TEND`` mode may
+                take. Default 100 ms; at most half the tend interval.
 
         Returns:
             This ClusterDefinition for method chaining.
 
         Raises:
             AerospikeError: With ``PARAMETER_ERROR``, if *execution_mode* is
-                not the mode *provider* runs in.
+                a mode *provider* does not run in.
             TypeError: If *provider* is not a seed candidate provider.
             ValueError: If a duration is not positive.
 

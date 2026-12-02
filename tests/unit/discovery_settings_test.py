@@ -20,6 +20,7 @@ import os
 from datetime import timedelta
 
 import pytest
+from aerospike_native import DiscoveryExecutionMode as PncDiscoveryExecutionMode
 
 from aerospike_sdk import (
     AerospikeError,
@@ -86,41 +87,45 @@ class TestWithSeedDiscovery:
         policy = cd._get_policy()
         assert policy.seed_candidate_provider == provider
         assert policy.discovery_merge_policy == SeedMergePolicy.DISCOVERY_ONLY
+        assert policy.discovery_execution_mode == PncDiscoveryExecutionMode.TEND
         assert policy.discovery_refresh_interval == 5000
         assert policy.discovery_refresh_timeout == 2000
         assert policy.discovery_tend_refresh_deadline == 50
 
-    def test_python_provider_in_thread_mode_is_accepted(self):
-        provider = RegistryProvider()
-        cd = ClusterDefinition("localhost", 3000).with_seed_discovery(
-            provider, execution_mode="thread",
-        )
-        assert cd._get_policy().seed_candidate_provider is provider
+    def test_execution_mode_defaults_to_thread(self):
+        provider = DnsSeedCandidateProvider(["seeds.example.com"], servers=_DNS_SERVERS)
+        cd = ClusterDefinition("localhost", 3000).with_seed_discovery(provider)
+        assert cd._get_policy().discovery_execution_mode == PncDiscoveryExecutionMode.THREAD
 
-    @pytest.mark.parametrize("provider, mode", [
-        (RegistryProvider(), DiscoveryExecutionMode.TEND),
-        (
-            DnsSeedCandidateProvider(["seeds.example.com"], servers=_DNS_SERVERS),
-            DiscoveryExecutionMode.THREAD,
-        ),
-        (
-            AwsEc2TagSeedCandidateProvider("us-west-2", {"tag:role": ["aerospike"]}),
-            DiscoveryExecutionMode.THREAD,
-        ),
+    @pytest.mark.parametrize("provider", [
+        StaticSeedCandidateProvider([Host("10.0.0.1", 3000)]),
+        DnsSeedCandidateProvider(["seeds.example.com"], servers=_DNS_SERVERS),
+        RegistryProvider(),
+    ], ids=["static", "dns", "subclass"])
+    @pytest.mark.parametrize("mode, pnc_mode", [
+        ("thread", PncDiscoveryExecutionMode.THREAD),
+        (DiscoveryExecutionMode.TEND, PncDiscoveryExecutionMode.TEND),
     ])
-    def test_a_mode_the_provider_does_not_run_in_is_refused(self, provider, mode):
-        with pytest.raises(AerospikeError) as exc_info:
+    def test_either_mode_reaches_the_policy(self, provider, mode, pnc_mode):
+        cd = ClusterDefinition("localhost", 3000).with_seed_discovery(
+            provider, execution_mode=mode,
+        )
+        assert cd._get_policy().discovery_execution_mode == pnc_mode
+
+    def test_aws_provider_in_thread_mode_is_accepted(self):
+        provider = AwsEc2TagSeedCandidateProvider("us-west-2", {"tag:role": ["aerospike"]})
+        cd = ClusterDefinition("localhost", 3000).with_seed_discovery(
+            provider, execution_mode=DiscoveryExecutionMode.THREAD,
+        )
+        assert cd._get_policy().discovery_execution_mode == PncDiscoveryExecutionMode.THREAD
+
+    def test_aws_provider_in_tend_mode_is_refused(self):
+        provider = AwsEc2TagSeedCandidateProvider("us-west-2", {"tag:role": ["aerospike"]})
+        with pytest.raises(AerospikeError, match="thread only") as exc_info:
             ClusterDefinition("localhost", 3000).with_seed_discovery(
-                provider, execution_mode=mode,
+                provider, execution_mode=DiscoveryExecutionMode.TEND,
             )
         assert exc_info.value.result_code == ResultCode.PARAMETER_ERROR
-
-    def test_static_provider_takes_either_mode(self):
-        provider = StaticSeedCandidateProvider([Host("10.0.0.1", 3000)])
-        for mode in DiscoveryExecutionMode:
-            ClusterDefinition("localhost", 3000).with_seed_discovery(
-                provider, execution_mode=mode,
-            )
 
     def test_non_provider_is_a_type_error(self):
         with pytest.raises(TypeError, match="seed candidate provider"):
@@ -225,6 +230,7 @@ class TestDiscoveryBlock:
             port=3100, tls_name="prod", timeout=40, servers=["10.0.0.53:53"],
         )
         assert policy.discovery_merge_policy == SeedMergePolicy.DISCOVERY_ONLY
+        assert policy.discovery_execution_mode == PncDiscoveryExecutionMode.TEND
         assert policy.discovery_refresh_interval == 60000
         assert policy.discovery_refresh_timeout == 5000
         assert policy.discovery_tend_refresh_deadline == 80
@@ -313,8 +319,9 @@ class TestDiscoveryBlock:
         )
 
     def test_a_mode_the_file_provider_does_not_run_in_is_skipped(self, caplog):
-        text = "system:\n  DEFAULT:\n    discovery:\n      execution_mode: thread\n" + (
-            f"      provider: dns\n      dns: {{names: [x.example.com], servers: {_DNS_SERVERS}}}\n"
+        text = "system:\n  DEFAULT:\n    discovery:\n      execution_mode: tend\n" + (
+            "      provider: aws-tags\n"
+            "      aws: {region: us-west-2, filters: [{name: 'tag:role', values: [aerospike]}]}\n"
         )
         with caplog.at_level(logging.WARNING):
             discovery = _profile(text).discovery
@@ -323,13 +330,21 @@ class TestDiscoveryBlock:
         assert "skipping DEFAULT.discovery.execution_mode" in caplog.text
 
     def test_a_file_mode_the_code_provider_does_not_run_in_is_skipped(self, caplog):
-        cd = ClusterDefinition("localhost", 3000).with_seed_discovery(RegistryProvider())
+        cd = ClusterDefinition("localhost", 3000).with_seed_discovery(
+            AwsEc2TagSeedCandidateProvider("us-west-2", {"tag:role": ["aerospike"]}),
+        )
         with caplog.at_level(logging.WARNING):
             policy = _policy(
                 "system:\n  DEFAULT:\n    discovery:\n      execution_mode: tend\n", cd,
             )
-        assert isinstance(policy.seed_candidate_provider, RegistryProvider)
+        assert isinstance(policy.seed_candidate_provider, AwsEc2TagSeedCandidateProvider)
+        assert policy.discovery_execution_mode == PncDiscoveryExecutionMode.THREAD
         assert "skipping discovery.execution_mode tend" in caplog.text
+
+    def test_a_file_mode_applies_to_a_code_provider(self):
+        cd = ClusterDefinition("localhost", 3000).with_seed_discovery(RegistryProvider())
+        policy = _policy("system:\n  DEFAULT:\n    discovery:\n      execution_mode: tend\n", cd)
+        assert policy.discovery_execution_mode == PncDiscoveryExecutionMode.TEND
 
 
 class TestTranslationBlock:

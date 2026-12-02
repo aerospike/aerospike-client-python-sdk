@@ -36,6 +36,8 @@ from aerospike_native import (
     TranslationMissMode,
 )
 
+from aerospike_native import DiscoveryExecutionMode as PncDiscoveryExecutionMode
+
 from aerospike_sdk.exceptions import AerospikeError
 
 SeedProvider = Union[
@@ -57,24 +59,27 @@ AddressTranslator = Union[
 class DiscoveryExecutionMode(str, Enum):
     """Where a seed candidate provider's periodic refresh runs.
 
-    Each provider runs in one mode in this client, so setting the mode only
-    checks it: :class:`~aerospike_native.DnsSeedCandidateProvider` and
-    :class:`~aerospike_native.AwsEc2TagSeedCandidateProvider` refresh on the
-    cluster tend task, and a :class:`~aerospike_native.SeedCandidateProvider`
-    subclass on a background thread the client starts for it. A
+    ``THREAD`` is the default. A
+    :class:`~aerospike_native.DnsSeedCandidateProvider` runs in either mode.
+    An :class:`~aerospike_native.AwsEc2TagSeedCandidateProvider` runs in
+    ``THREAD`` only. A :class:`~aerospike_native.SeedCandidateProvider`
+    subclass always computes on a background thread the client starts for
+    it; in ``TEND`` the tend task takes that thread's latest result. A
     :class:`~aerospike_native.StaticSeedCandidateProvider` never refreshes,
     so either mode suits it. The values are the configuration-file
     spellings; construction is case-insensitive.
 
     Attributes:
-        THREAD: A background thread per client. A refresh may block.
-        TEND: The cluster tend task, within
-            ``tend_refresh_deadline``. A refresh must bound its own I/O.
+        THREAD: A background task of the client, apart from the cluster
+            tend. A refresh may take up to ``refresh_timeout``.
+        TEND: The cluster tend task, within ``tend_refresh_deadline``. A
+            provider's own ``timeout`` must fit within that deadline.
 
     Example::
 
         cd = ClusterDefinition("aerospike.example.com", 3000).with_seed_discovery(
-            RegistryProvider(registry), execution_mode=DiscoveryExecutionMode.THREAD
+            DnsSeedCandidateProvider(["seeds.prod.example.com"], timeout=80),
+            execution_mode=DiscoveryExecutionMode.TEND,
         )
     """
 
@@ -152,16 +157,20 @@ class FileAddressTranslator:
         return None
 
 
-def runs_in(
+_PNC_EXECUTION_MODES = {
+    DiscoveryExecutionMode.THREAD: PncDiscoveryExecutionMode.THREAD,
+    DiscoveryExecutionMode.TEND: PncDiscoveryExecutionMode.TEND,
+}
+
+
+def required_mode(
     provider: Optional[Union[SeedProvider, FileSeedProvider]],
 ) -> Optional[DiscoveryExecutionMode]:
-    """The one mode *provider* runs in, or ``None`` when it never refreshes."""
-    if isinstance(provider, SeedCandidateProvider):
+    """The only mode *provider* runs in, or ``None`` when it takes either."""
+    if isinstance(provider, AwsEc2TagSeedCandidateProvider):
         return DiscoveryExecutionMode.THREAD
-    if isinstance(provider, (DnsSeedCandidateProvider, AwsEc2TagSeedCandidateProvider)):
-        return DiscoveryExecutionMode.TEND
-    if isinstance(provider, FileSeedProvider) and provider.name != "static":
-        return DiscoveryExecutionMode.TEND
+    if isinstance(provider, FileSeedProvider) and provider.name == "aws-tags":
+        return DiscoveryExecutionMode.THREAD
     return None
 
 
@@ -174,19 +183,15 @@ def check_execution_mode(
     Raises:
         AerospikeError: With ``PARAMETER_ERROR``.
     """
-    mode_of_provider = runs_in(provider)
+    mode_of_provider = required_mode(provider)
     if mode is None or mode_of_provider is None or mode is mode_of_provider:
         return
     label = (
         provider.name if isinstance(provider, FileSeedProvider) else type(provider).__name__
     )
-    where = (
-        "on a background thread" if mode_of_provider is DiscoveryExecutionMode.THREAD
-        else "on the cluster tend task"
-    )
     raise AerospikeError(
-        f"Seed candidate provider {label} runs {where}, so execution_mode {mode} "
-        f"does not apply to it; omit execution_mode or set {mode_of_provider}",
+        f"Seed candidate provider {label} runs in execution_mode {mode_of_provider} "
+        f"only, not {mode}; omit execution_mode or set {mode_of_provider}",
         result_code=ResultCode.PARAMETER_ERROR,
     )
 
@@ -210,17 +215,17 @@ class DiscoverySettings:
             :class:`FileSeedProvider` a file names.
         merge_policy: How the provider's seeds combine with the ones passed
             to the cluster definition. Default ``MERGE``.
-        execution_mode: Checked against the mode the provider runs in; see
-            :class:`DiscoveryExecutionMode`.
+        execution_mode: Where periodic refreshes run; see
+            :class:`DiscoveryExecutionMode`. Default ``THREAD``.
         refresh_interval: Time between periodic refreshes. Default 30
             seconds; at least the tend interval.
-        refresh_timeout: Time one refresh of a
-            :class:`~aerospike_native.SeedCandidateProvider` subclass may
-            take before its result is discarded, and the most that closing
-            the client waits for one in progress. Default 10 seconds. The
-            built-in providers are bounded by their own ``timeout``.
-        tend_refresh_deadline: Time one refresh on the cluster tend task may
-            take. Default 100 ms; at most half the tend interval.
+        refresh_timeout: Time one refresh in ``THREAD`` mode may take before
+            its result is discarded, and the most that closing the client
+            waits for one in progress. Default 10 seconds. A built-in
+            provider's own ``timeout`` may not exceed it.
+        tend_refresh_deadline: Time one refresh in ``TEND`` mode may take.
+            Default 100 ms; at most half the tend interval. A built-in
+            provider's own ``timeout`` may not exceed it.
 
     Example::
 
@@ -252,7 +257,7 @@ class DiscoverySettings:
 
         Raises:
             AerospikeError: With ``PARAMETER_ERROR``, if
-                :attr:`execution_mode` is not the mode the provider runs in.
+                :attr:`execution_mode` is a mode the provider does not run in.
             ValueError: If a provider named by a file has an invalid option.
         """
         if self.provider is not None:
@@ -264,6 +269,8 @@ class DiscoverySettings:
             policy.seed_candidate_provider = provider
         if self.merge_policy is not None:
             policy.discovery_merge_policy = self.merge_policy
+        if self.execution_mode is not None:
+            policy.discovery_execution_mode = _PNC_EXECUTION_MODES[self.execution_mode]
         if self.refresh_interval is not None:
             policy.discovery_refresh_interval = _to_millis(self.refresh_interval)
         if self.refresh_timeout is not None:

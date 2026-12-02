@@ -69,7 +69,7 @@ from aerospike_sdk.policy.discovery_settings import (
     FileSeedProvider,
     TranslationSettings,
     check_execution_mode,
-    runs_in,
+    required_mode,
 )
 from aerospike_sdk.policy.system_settings import (
     MetricsSettings,
@@ -1015,10 +1015,11 @@ def resolve_settings(
     merged = merge_settings(file_layer, programmatic)
     if file_layer is not None and merged is not None:
         mode = file_layer.discovery.execution_mode
-        if mode is not None and runs_in(merged.discovery.provider) not in (None, mode):
+        required = required_mode(merged.discovery.provider)
+        if mode is not None and required not in (None, mode):
             log.warning(
                 "SDK config: skipping discovery.execution_mode %s: the seed "
-                "candidate provider runs in %s", mode, runs_in(merged.discovery.provider),
+                "candidate provider runs in %s only", mode, required,
             )
             fallback = programmatic.discovery.execution_mode if programmatic else None
             merged = replace(
