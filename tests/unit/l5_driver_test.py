@@ -1,6 +1,7 @@
 """The L5 driver's pure parts: flag parsing, key selection and ownership math."""
 
 import importlib.util
+import json
 import sys
 from pathlib import Path
 
@@ -26,6 +27,16 @@ def _held(*names: str, inactive: str = "") -> dict:
         name: driver.NodeView(name, "db.example.internal", 30000 + i, "10.0.0.1", name != inactive)
         for i, name in enumerate(names)
     }
+
+
+class TestEmit:
+    def test_t_never_goes_back_across_lines(self, capsys, monkeypatch):
+        monkeypatch.setattr(driver, "_last_t", 0)
+        for t in (1058, 1056, 1060):
+            driver.emit({"type": "log", "t": t})
+        driver.emit({"type": "reset"})
+        lines = [json.loads(line) for line in capsys.readouterr().out.splitlines()]
+        assert [line.get("t") for line in lines] == [1058, 1058, 1060, None]
 
 
 class TestFlags:

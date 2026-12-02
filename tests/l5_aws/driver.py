@@ -61,6 +61,7 @@ QUIT_GRACE_S = 30
 
 _START = time.monotonic()
 _OUT_LOCK = threading.Lock()
+_last_t = 0
 
 
 def now_ms() -> int:
@@ -72,11 +73,16 @@ def emit(obj: Dict[str, Any]) -> None:
     """Write one JSON object to stdout and flush it.
 
     The warning handler calls this from the client's logging thread, so the
-    write is serialized with the asyncio side.
+    write is serialized with the asyncio side. Each side reads the clock
+    before it gets the lock, so a line can arrive holding an earlier ``t``
+    than the one just written; it takes that one's, since the contract has
+    ``t`` never go back.
     """
-    line = json.dumps(obj, separators=(",", ":"))
+    global _last_t
     with _OUT_LOCK:
-        sys.stdout.write(line + "\n")
+        if "t" in obj:
+            obj["t"] = _last_t = max(obj["t"], _last_t)
+        sys.stdout.write(json.dumps(obj, separators=(",", ":")) + "\n")
         sys.stdout.flush()
 
 
