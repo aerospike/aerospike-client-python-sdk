@@ -42,6 +42,7 @@ from aerospike_sdk.exceptions import (
     GenerationError,
     IndexAlreadyExistsError,
     IndexNotFoundError,
+    InvalidArgumentError,
     InvalidNamespaceError,
     InvalidNodeError,
     BatchError,
@@ -72,7 +73,30 @@ from aerospike_sdk.exceptions import (
     PncServerError,
     PncTimeoutError,
     PncUDFBadResponse,
+    PncValueError,
 )
+
+
+class TestReExportedConstructorErrors:
+    """A type the SDK re-exports from its dependency validates in its own
+    constructor, where no SDK call wraps the error. Its rejections must be the
+    built-in ``ValueError`` so callers never meet the dependency's own types."""
+
+    @pytest.mark.parametrize(
+        "build",
+        [
+            lambda: aerospike_sdk.Vector([]),
+            lambda: aerospike_sdk.Vector([1.0, float("nan")]),
+            lambda: aerospike_sdk.Vector([0.0] * 65537),
+            lambda: aerospike_sdk.Vector.from_wire_bytes(b"\x01\x03"),
+        ],
+        ids=["empty", "nan", "oversized", "malformed-bytes"],
+    )
+    def test_vector_rejection_is_a_builtin_value_error(self, build):
+        with pytest.raises(ValueError) as exc_info:
+            build()
+        assert not isinstance(exc_info.value, PncAerospikeError)
+
 
 class TestExceptionHierarchy:
     """Verify the inheritance tree matches the design."""
@@ -141,6 +165,11 @@ class TestExceptionHierarchy:
         """The index error is deliberately not named IndexError (a builtin)."""
         assert SecondaryIndexError is not IndexError
         assert not issubclass(SecondaryIndexError, IndexError)
+
+    def test_invalid_argument_is_also_a_builtin_value_error(self):
+        """A refused argument is caught by either family's handler."""
+        assert issubclass(InvalidArgumentError, AerospikeError)
+        assert issubclass(InvalidArgumentError, ValueError)
 
     def test_not_cross_linked(self):
         """Typed siblings should not be subclasses of each other."""
@@ -270,6 +299,22 @@ class TestResultCodeToException:
         assert type(exc) is AerospikeError
         assert exc.result_code == ResultCode.PARAMETER_ERROR
 
+    def test_client_refused_argument_is_typed(self):
+        exc = _result_code_to_exception(
+            ResultCode.PARAMETER_ERROR, "top_k must be in [1, 1000]; got 0",
+            from_server=False,
+        )
+        assert type(exc) is InvalidArgumentError
+        assert exc.result_code == ResultCode.PARAMETER_ERROR
+        # Nothing was sent, so there is no server explanation to point at.
+        assert exc.hint is None
+
+    def test_other_client_codes_keep_their_types(self):
+        exc = _result_code_to_exception(
+            ResultCode.TXN_FAILED, "abort refused", from_server=False,
+        )
+        assert type(exc) is TransactionError
+
     def test_in_doubt_propagated(self):
         exc = _result_code_to_exception(ResultCode.GENERATION_ERROR, "gen", in_doubt=True)
         assert exc.in_doubt is True
@@ -372,6 +417,20 @@ class TestConvertPncException:
         pfc = _convert_pnc_exception(pnc)
         assert type(pfc) is QueryTerminatedError
         assert pfc.result_code == ResultCode.SCAN_TERMINATED
+
+    def test_pnc_refused_argument_is_typed(self):
+        pnc = PncValueError("Invalid argument: order_by supports at most two keys")
+        pnc.result_code = ResultCode.PARAMETER_ERROR
+        pfc = _convert_pnc_exception(pnc)
+        assert type(pfc) is InvalidArgumentError
+        assert pfc.result_code == ResultCode.PARAMETER_ERROR
+        assert "at most two keys" in str(pfc)
+        assert pfc.hint is None
+
+    def test_pnc_refused_argument_without_a_code_stays_generic(self):
+        pfc = _convert_pnc_exception(PncValueError("unknown replica policy"))
+        assert type(pfc) is AerospikeError
+        assert pfc.result_code == ResultCode.CLIENT_ERROR
 
     def test_unknown_exception_wrapped(self):
         pfc = _convert_pnc_exception(RuntimeError("wat"))
@@ -606,6 +665,23 @@ class TestResultCodeGuidance:
         exc = _convert_pnc_exception(pnc)
         assert exc.result_code == ResultCode.PARAMETER_ERROR
         assert "error_detail_verbosity" in exc.hint
+
+    def test_client_side_parameter_error_carries_no_server_hint(self):
+        # The client refused the argument itself; no server holds a reason,
+        # so pointing at the server's verbosity setting would misdirect.
+        pnc = PncValueError("Error 4: Invalid argument: vector must have at least 1 dimension")
+        pnc.result_code = ResultCode.PARAMETER_ERROR
+        exc = _convert_pnc_exception(pnc)
+        assert type(exc) is InvalidArgumentError
+        assert exc.result_code == ResultCode.PARAMETER_ERROR
+        assert exc.hint is None
+        assert str(exc) == "Error 4: Invalid argument: vector must have at least 1 dimension"
+
+    def test_client_side_failure_keeps_an_explicit_hint(self):
+        pnc = PncValueError("Error 4: Invalid argument: bad k")
+        pnc.result_code = ResultCode.PARAMETER_ERROR
+        exc = _convert_pnc_exception(pnc, hint="top_k(k) takes 1 to 1000")
+        assert exc.hint == "top_k(k) takes 1 to 1000"
 
     def test_codes_without_guidance_carry_no_hint(self):
         # Guidance that restates the code name is noise; most codes get none.
