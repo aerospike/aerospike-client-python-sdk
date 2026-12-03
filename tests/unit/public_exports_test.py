@@ -43,6 +43,10 @@ OPERATION_BUILDERS = [
 # walk below cannot see.
 UNTYPED_ARGUMENT_TYPES = ["ExpReadFlags", "ExpWriteFlags"]
 
+# PNC types the SDK replaces with its own class, which PNC accepts in place
+# of the native one.
+SDK_REPLACED_TYPES = {"Host"}
+
 
 @pytest.mark.parametrize("name", POLICY_ENUMS)
 def test_policy_enum_is_the_pnc_class(name):
@@ -57,6 +61,11 @@ def test_policy_enum_is_the_pnc_class(name):
 def test_export_is_the_pnc_class(name):
     assert getattr(aerospike_sdk, name) is getattr(aerospike_native, name)
     assert name in aerospike_sdk.__all__
+
+
+def test_sdk_host_is_accepted_where_pnc_takes_a_host():
+    provider = aerospike_sdk.StaticSeedCandidateProvider([aerospike_sdk.Host("10.0.0.1", 3000)])
+    assert "10.0.0.1" in repr(provider)
 
 
 def _pnc_classes() -> dict:
@@ -102,5 +111,9 @@ def test_every_type_the_exported_classes_take_is_exported():
                 pending.append(name)
 
     assert needed_by, "the stub walk found no parameter types"
-    missing = {name: needed_by[name] for name in sorted(seen) if id(classes[name]) not in exported}
+    missing = {
+        name: needed_by[name]
+        for name in sorted(seen - SDK_REPLACED_TYPES)
+        if id(classes[name]) not in exported
+    }
     assert not missing, f"not exported from aerospike_sdk (name: a method that takes it): {missing}"

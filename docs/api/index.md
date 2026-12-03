@@ -69,6 +69,7 @@ Shared types used by both async and sync APIs.
 | [Policy enums](policy-enums.md) | `Replica`, `ReadModeAP`, `ReadModeSC`, `CommitLevel`: values of the enum-typed `Settings` fields |
 | [`ClusterDefinition`](cluster-definition.md) | Cluster connection configuration |
 | [`SystemSettings`](system-settings.md) | Global system-level tunables |
+| [Seed discovery, address translation](discovery.md) | Seed candidate providers, address translators, and their settings |
 | [`ErrorStrategy`](error-strategy.md) | Error handling strategies |
 | [`Exceptions`](exceptions.md) | Exception hierarchy |
 | [`ResultCode`](result-code.md) | Server and client result codes carried on every error and record result |
@@ -139,6 +140,7 @@ selector
 policy-enums
 cluster-definition
 system-settings
+discovery
 error-strategy
 error-detail-verbosity
 expression-trace
