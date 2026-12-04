@@ -63,6 +63,12 @@ if ! command -v python >/dev/null 2>&1; then
   fi
 fi
 
+# --- Open-file limit -------------------------------------------------------
+# The pooled and high-concurrency cells hold a few thousand sockets. Under a
+# low limit their connection opens fail, which understates those cells or
+# fails them outright, so raise it as far as the hard limit allows.
+ulimit -n 65536 2>/dev/null || ulimit -n "$(ulimit -Hn)" 2>/dev/null || true
+
 # --- Config ----------------------------------------------------------------
 OUT="${OUT:-/tmp/matrix-runs}"
 HOST="${AEROSPIKE_HOST:-10.138.0.3:3100}"
