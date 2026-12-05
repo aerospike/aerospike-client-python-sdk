@@ -62,16 +62,18 @@ class DiscoveryExecutionMode(str, Enum):
     ``THREAD`` is the default. A
     :class:`~aerospike_native.DnsSeedCandidateProvider` runs in either mode.
     An :class:`~aerospike_native.AwsEc2TagSeedCandidateProvider` runs in
-    ``THREAD`` only. A :class:`~aerospike_native.SeedCandidateProvider`
-    subclass always computes on a background thread the client starts for
-    it; in ``TEND`` the tend task takes that thread's latest result. A
-    :class:`~aerospike_native.StaticSeedCandidateProvider` never refreshes,
-    so either mode suits it. The values are the configuration-file
+    ``THREAD`` only, and so does a
+    :class:`~aerospike_native.SeedCandidateProvider` subclass that needs
+    periodic refresh: a call into Python cannot be held to the tend
+    deadline. A subclass that is called once, and a
+    :class:`~aerospike_native.StaticSeedCandidateProvider`, never refresh,
+    so either mode suits them. The values are the configuration-file
     spellings; construction is case-insensitive.
 
     Attributes:
         THREAD: A background task of the client, apart from the cluster
-            tend. A refresh may take up to ``refresh_timeout``.
+            tend. A refresh that takes longer than ``refresh_timeout`` is
+            logged, and its result is still used.
         TEND: The cluster tend task, within ``tend_refresh_deadline``. A
             provider's own ``timeout`` must fit within that deadline.
 
@@ -171,6 +173,8 @@ def required_mode(
         return DiscoveryExecutionMode.THREAD
     if isinstance(provider, FileSeedProvider) and provider.name == "aws-tags":
         return DiscoveryExecutionMode.THREAD
+    if isinstance(provider, SeedCandidateProvider) and provider.needs_periodic_refresh():
+        return DiscoveryExecutionMode.THREAD
     return None
 
 
@@ -219,10 +223,14 @@ class DiscoverySettings:
             :class:`DiscoveryExecutionMode`. Default ``THREAD``.
         refresh_interval: Time between periodic refreshes. Default 30
             seconds; at least the tend interval.
-        refresh_timeout: Time one refresh in ``THREAD`` mode may take before
-            its result is discarded, and the most that closing the client
-            waits for one in progress. Default 10 seconds. A built-in
-            provider's own ``timeout`` may not exceed it.
+        refresh_timeout: In ``THREAD`` mode, the most that ``connect()``
+            waits for the first refresh, and that closing the client waits
+            for one in progress. A later refresh that takes longer is
+            logged, and its result is still used. The single refresh of a
+            :class:`~aerospike_native.SeedCandidateProvider` subclass that
+            is called once is abandoned at this limit, in either mode.
+            Default 10 seconds. A built-in provider's own ``timeout`` may
+            not exceed it.
         tend_refresh_deadline: Time one refresh in ``TEND`` mode may take.
             Default 100 ms; at most half the tend interval. A built-in
             provider's own ``timeout`` may not exceed it.
