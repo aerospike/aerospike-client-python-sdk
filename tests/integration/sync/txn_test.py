@@ -152,6 +152,26 @@ def test_txn_write(session, mrt_set):
 
 
 # ---------------------------------------------------------------------------
+# Single-key rows inside a txn report input position 0, like those outside.
+# A txn drops the session's cached policies, so these build their own.
+# ---------------------------------------------------------------------------
+def test_txn_single_key_rows_report_index_zero(session, mrt_set):
+    key = mrt_set.id("sync_txn_index")
+    _reset(session, key)
+
+    seen = {}
+
+    def op(tx):
+        seen["write"] = tx.upsert(key).put({BIN_NAME: "val1"}).execute().collect()
+        seen["bare"] = tx.query(key).execute().collect()
+        seen["listed"] = tx.query([key]).execute().collect()
+
+    session.do_in_transaction(op)
+    for shape, rows in seen.items():
+        assert [(r.is_ok, r.index) for r in rows] == [(True, 0)], shape
+
+
+# ---------------------------------------------------------------------------
 # Abort on context exit leaves the original value.
 # ---------------------------------------------------------------------------
 def test_txn_abort_rolls_back(session, mrt_set):

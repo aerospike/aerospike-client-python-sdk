@@ -515,7 +515,7 @@ class TestRepr:
         assert "digest" not in text
         assert "user_key" not in text
 
-    def test_single_key_row_omits_sentinel_index(self):
+    def test_row_without_input_position_omits_sentinel_index(self):
         rr = RecordResult(
             key=_key(), record=_record(name="Fred"),
             result_code=ResultCode.OK,

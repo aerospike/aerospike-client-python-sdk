@@ -205,7 +205,7 @@ class QueryBuilder(_QueryBuilderBase, _BlockingQueryDispatch, _WriteVerbs["Write
                     self._single_key.set_name, 1, cmd_t0, self._client,
                 )
             return RecordStream._from_list([RecordResult(
-                key=self._single_key, record=record, result_code=ResultCode.OK,
+                key=self._single_key, record=record, result_code=ResultCode.OK, index=0,
             )])
 
         # The dispatchers finalize internally; doing it here first lets an
@@ -632,7 +632,7 @@ class _SingleKeyWriteSegment(_SingleKeyWriteSegmentBase, WriteSegmentBuilder):
                     self._key.set_name, 1, cmd_t0, self._client_fast,
                 )
             return RecordStream._from_list([RecordResult(
-                key=self._key, record=record, result_code=ResultCode.OK,
+                key=self._key, record=record, result_code=ResultCode.OK, index=0,
             )])
         # Slow path: promote then defer to the sync QueryBuilder's blocking fast path.
         self._promote()
