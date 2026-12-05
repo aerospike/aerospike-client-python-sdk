@@ -61,6 +61,11 @@ class RegistryProvider(SeedCandidateProvider):
         return [Host("10.0.0.1", 3000)]
 
 
+class PeriodicRegistryProvider(RegistryProvider):
+    def needs_periodic_refresh(self):
+        return True
+
+
 def _profile(text: str):
     return parse_sdk_config(text)["DEFAULT"]
 
@@ -126,6 +131,19 @@ class TestWithSeedDiscovery:
                 provider, execution_mode=DiscoveryExecutionMode.TEND,
             )
         assert exc_info.value.result_code == ResultCode.PARAMETER_ERROR
+
+    def test_periodic_subclass_in_tend_mode_is_refused(self):
+        with pytest.raises(AerospikeError, match="thread only") as exc_info:
+            ClusterDefinition("localhost", 3000).with_seed_discovery(
+                PeriodicRegistryProvider(), execution_mode=DiscoveryExecutionMode.TEND,
+            )
+        assert exc_info.value.result_code == ResultCode.PARAMETER_ERROR
+
+    def test_periodic_subclass_in_thread_mode_is_accepted(self):
+        cd = ClusterDefinition("localhost", 3000).with_seed_discovery(
+            PeriodicRegistryProvider(), execution_mode=DiscoveryExecutionMode.THREAD,
+        )
+        assert cd._get_policy().discovery_execution_mode == PncDiscoveryExecutionMode.THREAD
 
     def test_non_provider_is_a_type_error(self):
         with pytest.raises(TypeError, match="seed candidate provider"):
@@ -338,6 +356,15 @@ class TestDiscoveryBlock:
                 "system:\n  DEFAULT:\n    discovery:\n      execution_mode: tend\n", cd,
             )
         assert isinstance(policy.seed_candidate_provider, AwsEc2TagSeedCandidateProvider)
+        assert policy.discovery_execution_mode == PncDiscoveryExecutionMode.THREAD
+        assert "skipping discovery.execution_mode tend" in caplog.text
+
+    def test_file_tend_mode_is_skipped_for_a_periodic_subclass(self, caplog):
+        cd = ClusterDefinition("localhost", 3000).with_seed_discovery(PeriodicRegistryProvider())
+        with caplog.at_level(logging.WARNING):
+            policy = _policy(
+                "system:\n  DEFAULT:\n    discovery:\n      execution_mode: tend\n", cd,
+            )
         assert policy.discovery_execution_mode == PncDiscoveryExecutionMode.THREAD
         assert "skipping discovery.execution_mode tend" in caplog.text
 
