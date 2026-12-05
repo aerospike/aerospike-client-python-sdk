@@ -50,7 +50,9 @@ class RecordResult:
             the server's code, or a client code (such as ``CLIENT_ERROR``) for
             a row that failed before the server answered.
         in_doubt: ``True`` when a write may have completed despite an error.
-        index: Batch position, or ``0`` / ``-1`` depending on origin.
+        index: Zero-based position of the row's key in the request: ``0`` for
+            a single-key operation, the input position for a batch. ``-1``
+            for a dataset query or scan row, which has no input position.
         exception: Embedded :class:`~aerospike_sdk.exceptions.AerospikeError`
             when the client placed an error in-stream instead of raising.
         udf_result: Lua return value for successful foreground UDF calls.
@@ -147,8 +149,8 @@ class RecordResult:
         # ~40-byte array into hundreds of characters of noise; show the payload
         # and outcome instead. `index` is kept when set — it identifies which
         # batch slot a failed row came from, which is exactly what an error log
-        # needs — but stays hidden for single-key results, where it is the
-        # "no batch slot" sentinel rather than a real position.
+        # needs — but stays hidden for dataset query and scan rows, where -1
+        # is the "no input position" sentinel rather than a real position.
         parts = []
         if self.index >= 0:
             parts.append(f"index={self.index}")

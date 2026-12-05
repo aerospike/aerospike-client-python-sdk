@@ -323,7 +323,7 @@ class _BlockingQueryDispatch:
                     return self._handle_error_blocking_singlekey(
                         key, e, None, disp, handler)
                 return [RecordResult(
-                    key=key, record=record, result_code=ResultCode.OK,
+                    key=key, record=record, result_code=ResultCode.OK, index=0,
                 )]
             # Slow path: no cached base policy.
             rp = self._make_read_policy(spec)
@@ -333,7 +333,7 @@ class _BlockingQueryDispatch:
                 return self._handle_error_blocking_singlekey(
                     key, e, None, disp, handler)
             return [RecordResult(
-                key=key, record=record, result_code=ResultCode.OK,
+                key=key, record=record, result_code=ResultCode.OK, index=0,
             )]
 
         if has_ops and op_type is None:
@@ -349,7 +349,7 @@ class _BlockingQueryDispatch:
                 return self._handle_error_blocking_singlekey(
                     key, e, None, disp, handler)
             return [RecordResult(
-                key=key, record=record, result_code=ResultCode.OK,
+                key=key, record=record, result_code=ResultCode.OK, index=0,
             )]
 
         if has_ops:
@@ -385,7 +385,7 @@ class _BlockingQueryDispatch:
                     return self._handle_error_blocking_singlekey(
                         key, e, spec.op_type, disp, handler)
                 return [RecordResult(
-                    key=key, record=record, result_code=ResultCode.OK,
+                    key=key, record=record, result_code=ResultCode.OK, index=0,
                 )]
             # Slow path: durable-delete override or no cached base policy.
             wp = self._make_write_policy(spec)
@@ -395,7 +395,7 @@ class _BlockingQueryDispatch:
                 return self._handle_error_blocking_singlekey(
                     key, e, spec.op_type, disp, handler)
             return [RecordResult(
-                key=key, record=record, result_code=ResultCode.OK,
+                key=key, record=record, result_code=ResultCode.OK, index=0,
             )]
 
         # Not eligible — caller falls back.

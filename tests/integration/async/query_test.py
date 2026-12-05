@@ -685,6 +685,39 @@ class TestStreamAcrossBuilders:
         assert count == 10
 
 
+class TestSingleKeyIndex:
+    """A one-key request reports input position 0."""
+
+    async def test_however_the_key_is_passed(self, cluster):
+        """A one-key request reports input position 0 however the key is
+        passed, so matching rows by index works at any batch size."""
+        session = cluster.create_session()
+        ds = DataSet.of(general_namespace(), "estream_qindex")
+        k, missing = ds.id(0), ds.id(1)
+        try:
+            await session.delete(missing).execute()
+            written = await (await session.upsert(k).put({"v": 1}).execute()).collect()
+            assert [r.index for r in written] == [0]
+
+            bare = await (await session.query(k).execute()).collect()
+            assert [(r.is_ok, r.index) for r in bare] == [(True, 0)]
+
+            listed = await (
+                await session.query([k]).include_missing_keys().execute()
+            ).collect()
+            assert [(r.is_ok, r.index) for r in listed] == [(True, 0)]
+
+            absent = await (
+                await session.query([missing]).include_missing_keys().execute()
+            ).collect()
+            assert [(r.is_ok, r.index) for r in absent] == [(False, 0)]
+        finally:
+            try:
+                await session.delete(k).execute()
+            except Exception:
+                pass
+
+
 class TestPopVsFirst:
     """`pop()` takes one row and keeps the stream open; `first()` takes one row
     and closes it. Both come in an ``_or_raise`` variant."""

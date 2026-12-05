@@ -18,7 +18,7 @@
 import time
 
 import pytest
-from aerospike_sdk import DataSet, Exp
+from aerospike_sdk import DataSet, ErrorStrategy, Exp
 from aerospike_sdk.exceptions import RecordNotFoundError
 from tests.integration.namespace import general_namespace
 from aerospike_sdk.record_result import RecordResult
@@ -202,6 +202,61 @@ class TestSyncStreamAcrossBuilders:
             results = session.upsert(k).put({"v": 1}).stream().collect()
             assert len(results) == 1
             assert results[0].is_ok
+        finally:
+            try:
+                session.delete(k).execute()
+            except Exception:
+                pass
+
+
+class TestSyncSingleKeyIndex:
+    """A one-key request reports input position 0 on every sync path."""
+
+    def test_however_the_key_is_passed(self, cluster):
+        """A one-key request reports input position 0 however the key is
+        passed, so matching rows by index works at any batch size."""
+        session = cluster.create_session()
+        ds = DataSet.of(general_namespace(), "sestream_qindex")
+        k, missing = ds.id(0), ds.id(1)
+        try:
+            session.delete(missing).execute()
+            written = session.upsert(k).put({"v": 1}).execute().collect()
+            assert [r.index for r in written] == [0]
+
+            bare = session.query(k).execute().collect()
+            assert [(r.is_ok, r.index) for r in bare] == [(True, 0)]
+
+            listed = session.query([k]).include_missing_keys().execute().collect()
+            assert [(r.is_ok, r.index) for r in listed] == [(True, 0)]
+
+            absent = session.query([missing]).include_missing_keys().execute().collect()
+            assert [(r.is_ok, r.index) for r in absent] == [(False, 0)]
+        finally:
+            try:
+                session.delete(k).execute()
+            except Exception:
+                pass
+
+    def test_with_an_error_strategy_or_a_bin_read(self, cluster):
+        """Shapes the single-key bypasses decline still report position 0:
+        an error strategy routes a write through the general dispatcher, a
+        bin read runs as an operate, and opting out of a transaction makes
+        the read build its own policy."""
+        session = cluster.create_session()
+        ds = DataSet.of(general_namespace(), "sestream_qindex_dispatch")
+        k = ds.id(0)
+        try:
+            written = (
+                session.upsert(k).put({"v": 1})
+                .execute(on_error=ErrorStrategy.IN_STREAM).collect()
+            )
+            assert [(r.is_ok, r.index) for r in written] == [(True, 0)]
+
+            projected = session.query([k]).bin("v").get().execute().collect()
+            assert [(r.is_ok, r.index) for r in projected] == [(True, 0)]
+
+            opted_out = session.query([k]).with_txn(None).execute().collect()
+            assert [(r.is_ok, r.index) for r in opted_out] == [(True, 0)]
         finally:
             try:
                 session.delete(k).execute()
