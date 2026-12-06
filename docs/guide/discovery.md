@@ -48,12 +48,11 @@ connect and no seed is left to try, `connect()` raises `SeedDiscoveryError`.
 | `StaticSeedCandidateProvider` | a fixed list | never |
 | `DnsSeedCandidateProvider` | A or SRV records | in either execution mode |
 | `AwsEc2TagSeedCandidateProvider` | running EC2 instances matching tag filters | in thread mode only |
-| a `SeedCandidateProvider` subclass | your code | on a background thread of its own |
+| a `SeedCandidateProvider` subclass | your code | in thread mode only |
 
 `DnsSeedCandidateProvider` sends its queries to `servers`, or else to the
-`nameserver` entries of `/etc/resolv.conf`. Windows has no such file, so on
-Windows pass `servers` (in the SDK config file, `dns.servers`); without it the
-provider raises when it is created.
+`nameserver` entries of `/etc/resolv.conf`, or on Windows to the DNS servers
+of the network adapters.
 
 The AWS provider signs its own `DescribeInstances` request. It resolves
 credentials from `credentials=`, or else the environment, the shared profile,
@@ -74,8 +73,12 @@ provider = AwsEc2TagSeedCandidateProvider(
 )
 ```
 
-A provider of your own subclasses `SeedCandidateProvider`. It runs on a thread
-the client starts for it, so `refresh_seed_candidates` may block:
+A provider of your own subclasses `SeedCandidateProvider`. Each refresh runs
+on a thread of its own, so `refresh_seed_candidates` may block. `connect()`
+waits at most `refresh_timeout` for the first refresh, then goes on with the
+seeds the cluster definition was created with, or fails if there are none.
+`needs_periodic_refresh` must be cheap and return the same value every time:
+the SDK calls it whenever it resolves its settings.
 
 ```python
 from datetime import timedelta
@@ -124,15 +127,19 @@ cluster_def = ClusterDefinition(hosts=[]).with_seed_discovery(
 ```
 
 The AWS provider runs in thread mode only: `TEND` with it raises
-`AerospikeError` with `ResultCode.PARAMETER_ERROR`. A `SeedCandidateProvider`
-subclass always computes on its own thread; in tend mode the tend task takes
-that thread's latest result.
+`AerospikeError` with `ResultCode.PARAMETER_ERROR`. So does a
+`SeedCandidateProvider` subclass whose `needs_periodic_refresh()` returns
+`True`, because a call into Python cannot be held to the tend deadline. A
+subclass that is called once, at connect, is accepted in either mode.
+
+In thread mode a periodic refresh that takes longer than `refresh_timeout` is
+logged, and its result is still used.
 
 | Setting | Default | Applies to |
 |---|---|---|
 | `execution_mode` | `THREAD` | every periodic provider |
 | `refresh_interval` | 30 s | every periodic provider; at least the tend interval |
-| `refresh_timeout` | 10 s | refreshes in thread mode |
+| `refresh_timeout` | 10 s | refreshes in thread mode; the single refresh of a subclass called once, in either mode |
 | `tend_refresh_deadline` | 100 ms | refreshes in tend mode; at most half the tend interval |
 
 ## Address translation

@@ -734,11 +734,15 @@ class ClusterDefinitionBase:
             execution_mode: Where periodic refreshes run (see
                 :class:`DiscoveryExecutionMode`): ``THREAD`` (the default), a
                 background task apart from the cluster tend, or ``TEND``, the
-                cluster tend task. The AWS provider runs in ``THREAD`` only.
+                cluster tend task. The AWS provider, and a subclass that
+                needs periodic refresh, run in ``THREAD`` only.
             refresh_interval: Time between periodic refreshes. Default 30
                 seconds; at least the tend interval.
-            refresh_timeout: Time one refresh in ``THREAD`` mode may take
-                before its result is discarded. Default 10 seconds.
+            refresh_timeout: In ``THREAD`` mode, the most that
+                ``connect()`` waits for the first refresh. A later refresh
+                that takes longer is logged, and its result is still used.
+                The single refresh of a subclass that is called once is
+                abandoned at this limit, in either mode. Default 10 seconds.
             tend_refresh_deadline: Time one refresh in ``TEND`` mode may
                 take. Default 100 ms; at most half the tend interval.
 
