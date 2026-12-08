@@ -988,9 +988,16 @@ class _WriteSegmentBuilderBase(_ExpirationVerbs[_QB], _ChainVerbs[_QB]):
 _FAST_WRITES_REQUIRING_KEY = frozenset({"update", "replace_if_exists"})
 
 
-# Server limit on bin-name length. Used only to explain a rejection the server
-# already made -- the SDK does not pre-validate against it.
+# Server limit on bin-name length, in UTF-8 bytes. Used only to explain a rejection already
+# made further down -- the SDK does not pre-validate against it.
 _MAX_BIN_NAME_LEN = 15
+
+# Codes an over-long bin name is refused with: the server's own, and the one
+# PNC assigns when it catches the name before sending.
+_BIN_NAME_REJECTION_CODES = frozenset({
+    ResultCode.BIN_NAME_TOO_LONG,
+    ResultCode.PARAMETER_ERROR,
+})
 
 
 class _DataSetWriteBuilderBase(Generic[_QB]):
@@ -1539,13 +1546,15 @@ class _SingleKeyWriteSegmentBase(_WriteSegmentBuilderBase):
     def _bin_name_hint(self) -> Optional[str]:
         """Name the bins whose names exceed the server's length limit.
 
-        The server rejects an over-long bin name without saying which bin it
-        was, and by then the name is only reachable through the operations this
-        segment built. Called on the error path only.
+        An over-long bin name is rejected without saying which bin it was,
+        and by then the name is only reachable through the operations this
+        segment built. Returns ``None`` when every name is within the limit,
+        so a rejection for another reason gains no hint. Called on the error
+        path only.
         """
         offenders = sorted({
             name for name in (getattr(op, "bin_name", None) for op in self._ops)
-            if name is not None and len(name) > _MAX_BIN_NAME_LEN
+            if name is not None and len(name.encode()) > _MAX_BIN_NAME_LEN
         })
         if not offenders:
             return None
@@ -1554,7 +1563,7 @@ class _SingleKeyWriteSegmentBase(_WriteSegmentBuilderBase):
         return (
             f"Bin name{plural} {listed} exceed"
             f"{'' if len(offenders) > 1 else 's'} the server's "
-            f"{_MAX_BIN_NAME_LEN}-character limit."
+            f"{_MAX_BIN_NAME_LEN}-byte limit."
         )
 
     def _handle_fast_error(
@@ -1562,7 +1571,7 @@ class _SingleKeyWriteSegmentBase(_WriteSegmentBuilderBase):
     ) -> RecordStream:
         hint = (
             self._bin_name_hint()
-            if getattr(exc, "result_code", None) == ResultCode.BIN_NAME_TOO_LONG
+            if getattr(exc, "result_code", None) in _BIN_NAME_REJECTION_CODES
             else None
         )
         pfc_exc = _convert_pnc_exception(exc, hint=hint)

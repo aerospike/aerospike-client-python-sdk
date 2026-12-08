@@ -909,7 +909,7 @@ _SUBCODE_GUIDANCE: dict[tuple[ResultCode, int], str] = {
 _RC_GUIDANCE: dict[ResultCode, str] = {
     ResultCode.BIN_NAME_TOO_LONG: (
         "The server rejected the operation over bin naming. This code covers "
-        "two causes: a bin name longer than 15 characters, or a record with "
+        "two causes: a bin name longer than 15 bytes, or a record with "
         "too many bins. Enable extended error detail to get the subcode that "
         "tells them apart."
     ),

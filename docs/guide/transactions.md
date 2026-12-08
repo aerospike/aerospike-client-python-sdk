@@ -32,7 +32,8 @@ async with ClusterDefinition("localhost", 3100).connect() as cluster:
 ```
 
 If anything inside the `with` raises, the transaction is aborted and the
-exception propagates. The block runs once: a transient conflict such as
+exception propagates. If the abort itself fails, the original exception still
+propagates, with the abort failure attached as a note. The block runs once: a transient conflict such as
 `MRT_BLOCKED` surfaces as an exception rather than a retry, because Python
 cannot re-execute a `with` body. Use
 [`do_in_transaction`](#txn-retry) when you want the

@@ -615,9 +615,9 @@ class TestResultCodeGuidance:
     def test_bin_name_too_long_explains_the_limit(self):
         # The server names no bin, so the hint has to say what to look for.
         exc = _result_code_to_exception(ResultCode.BIN_NAME_TOO_LONG, "Code: BinNameTooLong")
-        assert "15 characters" in exc.hint
+        assert "15 bytes" in exc.hint
         assert "Code: BinNameTooLong" in str(exc)
-        assert "15 characters" in str(exc)
+        assert "15 bytes" in str(exc)
 
     def test_fail_forbidden_does_not_rank_causes(self):
         # The code covers several conditions; naming one would misdirect
@@ -732,8 +732,8 @@ class TestResultCodeGuidance:
         pnc = PncServerError("Code: BinNameTooLong", ResultCode.BIN_NAME_TOO_LONG)
         converted = _convert_pnc_exception(pnc)
         assert converted.hint is not None
-        assert "15 characters" in converted.hint
-        assert "15 characters" in str(converted)
+        assert "15 bytes" in converted.hint
+        assert "15 bytes" in str(converted)
 
 
 class TestBinNameHint:
@@ -753,7 +753,7 @@ class TestBinNameHint:
         hint = self._hint("ok", "a" * 16, "fine")
         assert repr("a" * 16) in hint
         assert "'ok'" not in hint and "'fine'" not in hint
-        assert "15-character" in hint
+        assert "15-byte" in hint
 
     def test_lists_offenders_sorted_and_pluralized(self):
         hint = self._hint("z" * 16, "y" * 18)
@@ -772,6 +772,12 @@ class TestBinNameHint:
         assert self._hint("a" * 15) is None
         assert self._hint("a" * 16) is not None
 
+    def test_limit_counts_bytes_not_characters(self):
+        # 14 characters, 17 bytes once encoded.
+        name = "größe_über_max"
+        assert len(name) <= 15 < len(name.encode())
+        assert repr(name) in self._hint(name)
+
     def test_no_offenders_yields_no_hint(self):
         # Falls back to the generic guidance for the code.
         assert self._hint("ok", "fine") is None
@@ -788,6 +794,32 @@ class TestBinNameHint:
 
         hint = _Segment()._bin_name_hint()
         assert repr("a" * 16) in hint
+
+    @staticmethod
+    def _fast_error(pnc_exc, *bin_names):
+        class _Segment:
+            _ops = [Operation.put(name, 1) for name in bin_names]
+            _bin_name_hint = _SingleKeyWriteSegmentBase._bin_name_hint
+            _handle_fast_error = _SingleKeyWriteSegmentBase._handle_fast_error
+
+        with pytest.raises(AerospikeError) as excinfo:
+            _Segment()._handle_fast_error(pnc_exc, "upsert", None)
+        return excinfo.value
+
+    def test_client_side_refusal_carries_the_hint(self):
+        # A name caught before sending arrives as a client parameter error,
+        # not the server's bin-name code; the bin is still named.
+        pnc = PncValueError("Invalid argument: Bin name is longer than 15 bytes")
+        pnc.result_code = ResultCode.PARAMETER_ERROR
+        exc = self._fast_error(pnc, "ok", "a" * 16)
+        assert type(exc) is InvalidArgumentError
+        assert repr("a" * 16) in exc.hint
+        assert str(exc).endswith(exc.hint)
+
+    def test_parameter_error_with_legal_names_gains_no_hint(self):
+        pnc = PncValueError("Invalid argument: something else")
+        pnc.result_code = ResultCode.PARAMETER_ERROR
+        assert self._fast_error(pnc, "ok", "fine").hint is None
 
 
 class TestSubCodeGuidance:
@@ -818,7 +850,7 @@ class TestSubCodeGuidance:
             sub_code=SubCode.BIN_NAME_COUNT_TOO_LARGE,
         )
         assert "too many bins" in exc.hint
-        assert "15 characters" not in exc.hint
+        assert "15 bytes" not in exc.hint
 
     def test_same_subcode_integer_under_different_parents(self):
         # BIN_NAME_COUNT_TOO_LARGE and FORBID_XDR_FILTER_BLOCKED are both 1,

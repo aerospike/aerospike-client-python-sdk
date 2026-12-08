@@ -16,7 +16,12 @@
 """Sync integration tests mirroring async idempotent-op, TTL guard, bad-AEL, unknown-namespace, query-stream rejection, and missing-key in-stream write paths."""
 
 import pytest
-from aerospike_sdk.exceptions import AerospikeError, InvalidNamespaceError, ResultCode
+from aerospike_sdk.exceptions import (
+    AerospikeError,
+    InvalidArgumentError,
+    InvalidNamespaceError,
+    ResultCode,
+)
 
 from aerospike_sdk import DataSet, ErrorStrategy, QueryDuration, QueryHint
 from tests.integration.namespace import general_namespace
@@ -166,7 +171,7 @@ def bin_name_session(cluster):
 
 
 class TestBinNameTooLongDiagnostic:
-    """The server rejects an over-long bin name without naming the bin."""
+    """An over-long bin name is refused without naming the bin."""
 
     def test_names_the_offending_bin(self, bin_name_session, ds):
         with pytest.raises(AerospikeError) as excinfo:
@@ -175,7 +180,10 @@ class TestBinNameTooLongDiagnostic:
             ).execute()
 
         err = excinfo.value
-        assert err.result_code == ResultCode.BIN_NAME_TOO_LONG
+        # The name is caught before sending, so the server's own bin-name
+        # code never arrives.
+        assert isinstance(err, InvalidArgumentError)
+        assert err.result_code == ResultCode.PARAMETER_ERROR
         # The whole point: the caller learns which bin, not just that one is bad.
         assert repr("b" * 20) in err.hint
         assert "'ok'" not in err.hint

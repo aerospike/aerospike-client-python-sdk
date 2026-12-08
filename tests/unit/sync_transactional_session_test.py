@@ -152,6 +152,25 @@ def test_exception_exit_aborts(
     assert sync_tx.active is False
 
 
+def test_failed_abort_on_exit_keeps_the_block_exception(
+    sync_tx: SyncTransactionalSession,
+    sync_client: _FakeSyncClient,
+) -> None:
+    class _Boom(RuntimeError):
+        pass
+
+    def _refuse(txn, *, roll_policy=None):
+        raise RuntimeError("abort refused")
+
+    sync_client._pnc.abort_blocking = _refuse
+    with pytest.raises(_Boom) as excinfo:
+        with sync_tx:
+            raise _Boom("oops")
+    # The caller's except clause still matches; the abort failure is a note.
+    assert any("abort refused" in note for note in excinfo.value.__notes__)
+    assert sync_tx.active is False
+
+
 def test_explicit_commit_returns_status(
     sync_tx: SyncTransactionalSession,
     sync_client: _FakeSyncClient,
