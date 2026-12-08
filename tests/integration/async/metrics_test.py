@@ -353,12 +353,14 @@ class TestMetricsSnapshot:
 
         after = _command_counts(metrics_cluster)
         batch_reads = after[CommandType.BATCH_READ] - before[CommandType.BATCH_READ]
+        # A node holding just one of the keys is sent it as a single-key read,
+        # so on a multi-node cluster part of the call records as GET.
+        single_reads = after[CommandType.GET] - before[CommandType.GET]
         assert batch_reads >= 1, "a multi-key read should record as BATCH_READ"
-        # One batch call is one measurement, not one per key.
-        assert batch_reads < len(keys)
-        # The call lands in its own histogram and leaves every other type alone.
+        # One measurement per node, not one per key.
+        assert batch_reads + single_reads < len(keys)
         for command_type in _ALL_COMMAND_TYPES:
-            if command_type != CommandType.BATCH_READ:
+            if command_type not in (CommandType.BATCH_READ, CommandType.GET):
                 assert after[command_type] == before[command_type], command_type
         metrics_cluster.disable_metrics()
 
