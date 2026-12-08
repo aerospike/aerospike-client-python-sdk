@@ -8,10 +8,10 @@ on:
         required: true
         type: string
       dry_run:
-        description: 'Dry-run mode (deploy + bundle creation are no-ops)'
+        description: 'Dry-run mode (deploy + bundle creation are no-ops). A real release needs dry_run=false.'
         required: false
         type: boolean
-        default: false
+        default: true
 
 permissions:
   id-token: write
