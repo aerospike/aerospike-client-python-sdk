@@ -101,6 +101,43 @@ jobs:
       - name: Compile under the floor
         run: python -m compileall -q aerospike_sdk tests examples
 
+  # Warnings are errors (make docs passes -W): a broken cross-reference or a
+  # docstring autodoc cannot parse fails here instead of on the published site.
+  # autodoc imports the package, so the pinned PNC wheel is installed too.
+  docs:
+    name: Docs build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup Python 3.15
+        uses: actions/setup-python@v6
+        with:
+          python-version: '3.15'
+          allow-prereleases: true
+
+      - name: Setup JFrog CLI
+        id: jfrog
+        uses: step-security/setup-jfrog-cli@3054b554c0fb4915b3d58847fb7730c593dbb934 # v5.0.0
+        env:
+          JF_PROJECT: ${{ vars.JFROG_PROJECT }}
+        with:
+          oidc-provider-name: ${{ vars.OIDC_PROVIDER_NAME || 'gh-aerospike' }}
+          oidc-audience: ${{ vars.OIDC_AUDIENCE || 'aerospike' }}
+
+      - name: Install SDK and docs dependencies
+        env:
+          JF_OIDC_USER: ${{ steps.jfrog.outputs.oidc-user }}
+          JF_OIDC_TOKEN: ${{ steps.jfrog.outputs.oidc-token }}
+        run: |
+          set -euo pipefail
+          user_enc=$(python -c "import urllib.parse, os; print(urllib.parse.quote(os.environ['JF_OIDC_USER'], safe=''))")
+          pip install ".[docs]" --only-binary aerospike-native \
+            --extra-index-url "https://${user_enc}:${JF_OIDC_TOKEN}@artifact.aerospike.io/artifactory/api/pypi/${{ vars.JFROG_PROJECT }}-pypi-dev-local/simple/"
+
+      - name: Build docs
+        run: make docs
+
   unit:
     runs-on: ubuntu-latest
     strategy:
