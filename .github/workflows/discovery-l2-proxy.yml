@@ -16,6 +16,12 @@ on:
       - main
       - pluggable_discovery
   workflow_dispatch:
+  workflow_call:
+    inputs:
+      commit:
+        description: Commit to run L2 against
+        required: true
+        type: string
 
 permissions:
   contents: read
@@ -41,7 +47,7 @@ jobs:
     uses: aerospike/aerospike-client-conformance/.github/workflows/l2-proxy.yaml@a30c0787dede434f15be3622e7007dc57b55209d # main
     with:
       client-repository: ${{ github.repository }}
-      commit: ${{ github.event.pull_request.head.sha || github.sha }}
+      commit: ${{ inputs.commit || github.event.pull_request.head.sha || github.sha }}
       manifest: tests/l5_aws/l5-aws.manifest
       profile: ${{ matrix.profile }}
       edition: ce
@@ -57,7 +63,7 @@ jobs:
     uses: aerospike/aerospike-client-conformance/.github/workflows/l2-proxy.yaml@a30c0787dede434f15be3622e7007dc57b55209d # main
     with:
       client-repository: ${{ github.repository }}
-      commit: ${{ github.event.pull_request.head.sha || github.sha }}
+      commit: ${{ inputs.commit || github.event.pull_request.head.sha || github.sha }}
       manifest: tests/l5_aws/l5-aws.manifest
       profile: default,cn-only
       edition: ee
