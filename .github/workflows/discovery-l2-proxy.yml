@@ -4,8 +4,10 @@ name: Discovery L2 proxy
 # commit through the driver in tests/l5_aws. The harness builds a three node
 # cluster behind Toxiproxy, injects the faults and decides every row; the
 # manifest and the driver are the ones the L5 harness uses. Community runs
-# every profile. Enterprise adds server TLS (default and cn-only) and needs the
-# feature key, which fork pull requests do not get.
+# every profile, one job each: the harness runs a job's profiles one after
+# another, so a single job takes the sum of them. Enterprise adds server TLS
+# (default and cn-only) and needs the feature key, which fork pull requests do
+# not get.
 
 on:
   pull_request:
@@ -23,12 +25,25 @@ permissions:
 jobs:
   l2-proxy:
     name: L2 proxy
+    strategy:
+      fail-fast: false
+      matrix:
+        profile:
+          - default
+          - reachable
+          - pass-through-names
+          - pass-through-ports
+          - port-map-range
+          - port-range
+          - low-mtu
+          - idle-reset
+          - unresolved-access
     uses: aerospike/aerospike-client-conformance/.github/workflows/l2-proxy.yaml@a30c0787dede434f15be3622e7007dc57b55209d # main
     with:
       client-repository: ${{ github.repository }}
       commit: ${{ github.event.pull_request.head.sha || github.sha }}
       manifest: tests/l5_aws/l5-aws.manifest
-      profile: all
+      profile: ${{ matrix.profile }}
       edition: ce
       conformance-ref: a30c0787dede434f15be3622e7007dc57b55209d
 
