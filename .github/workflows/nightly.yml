@@ -1,0 +1,35 @@
+name: Nightly
+
+# A schedule only fires from the default branch, and main moves only at release
+# time. This file is just the trigger; the jobs live in nightly-jobs.yml and are
+# called from stage, so changes to them take effect without waiting for a
+# release.
+
+on:
+  schedule:
+    - cron: "0 2 * * *"
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: Branch, tag or commit to test
+        required: false
+        default: stage
+        type: string
+
+permissions: {}
+
+concurrency:
+  group: nightly-${{ inputs.ref || 'stage' }}
+  cancel-in-progress: true
+
+jobs:
+  nightly:
+    name: Nightly
+    permissions:
+      contents: read
+      id-token: write
+      issues: write
+    uses: aerospike/aerospike-client-python-sdk/.github/workflows/nightly-jobs.yml@stage
+    with:
+      ref: ${{ inputs.ref || 'stage' }}
+    secrets: inherit
