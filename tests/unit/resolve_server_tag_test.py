@@ -37,3 +37,13 @@ def test_rc_separators_and_nightlies_are_filtered():
 def test_nothing_at_the_floor_is_an_error():
     with pytest.raises(ValueError, match="8.2.0.0"):
         _resolve.choose_tag(["8.1.2.5", "latest", "8.2"])
+
+
+def test_releases_only_skips_a_newer_rc():
+    tags = ["8.2.0.0", "8.2.1.0", "8.2.2.0-rc1"]
+    assert _resolve.choose_tag(tags, releases_only=True) == "8.2.1.0"
+
+
+def test_releases_only_with_only_rcs_is_an_error():
+    with pytest.raises(ValueError, match="no release tag"):
+        _resolve.choose_tag(["8.2.1.0-rc1", "8.1.2.5"], releases_only=True)

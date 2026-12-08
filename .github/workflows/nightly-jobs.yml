@@ -3,13 +3,15 @@ name: Nightly jobs
 # Pull-request CI (.github/workflows/build-test.yml) is one node of the minimum
 # supported server, with no security, no TLS, and no strong consistency. The
 # suites that need those shapes skip. Nightly is the matrix below, on the newest
-# supported Python. nightly.yml calls this file from stage, so a change here
-# takes effect once it merges there.
+# supported Python unless a job says otherwise. nightly.yml calls this file from
+# stage, so a change here takes effect once it merges there.
 #
-# 1. Floating canary — newest release or RC, resolved when the job runs. A
-#    failure does not fail this workflow. This is the coverage above 8.2.0.
-# 2. Multi-node SC — pinned 8.2.0.0, blocking. Rosters, MRTs, SC across nodes.
-#    Persistent storage and memory storage are separate jobs and run together.
+# 1. Single node — the full suite three ways: the newest release (blocking; the
+#    features gated above 8.2.0, such as vectors, run only here), the newest RC
+#    when it is newer than that release (non-blocking), and the oldest supported
+#    Python on pinned 8.2.0.0 (blocking).
+# 2. Multi-node — pinned 8.2.0.0, blocking, 3 nodes. SC with persistent storage,
+#    SC with memory storage (rosters, MRTs, SC across nodes), and AP.
 # 3. Commit status — pinned 8.2.0.0, blocking. Single-node SC for the gated
 #    commit tests. roster.py only prepares that cluster; it is not a test.
 # 4. Security / auth — pinned 8.2.0.0, blocking. string_masking_test.
@@ -18,7 +20,8 @@ name: Nightly jobs
 #    is saved from the default branch, where every pull request can restore it.
 #
 # A failed run against stage opens a "Nightly failing on stage" issue, or
-# comments on the open one.
+# comments on the open one. A failed RC leg does the same under "Nightly canary
+# failing on stage", without failing the run.
 
 on:
   workflow_call:
@@ -35,9 +38,13 @@ permissions:
 env:
   JF_URL: https://artifact.aerospike.io
   PYTHON_VERSION: "3.15"
-  # Pinned jobs (SC, commit status, security, TLS). The canary resolves its own tag.
+  # Pinned jobs (multi-node, commit status, security, TLS, oldest Python).
+  # resolve-servers picks the newest release and RC when the run starts.
   AEROSPIKE_SERVER_TAG: "8.2.0.0"
   AEROSPIKE_SERVER_REPO: database-docker-test-local/aerospike-server-enterprise
+  # Releases and RCs are published here, and this is the server action's default.
+  AEROSPIKE_RELEASE_REPO: database-docker-virtual/aerospike-server-enterprise
+  OLDEST_PYTHON: "3.11"
   # Keep the tag and the image reference together. The server action pulls the
   # tag; the role grant and the authenticated build check reuse the image.
   AEROSPIKE_TOOLS_TAG: 12.1.1_2
@@ -59,13 +66,75 @@ jobs:
         id: sha
         run: echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
 
-  floating-canary:
-    name: Floating canary (newest release/RC)
+  # Registry tags, not the moving `latest` or `8.2` aliases. `latest` is
+  # still 8.1.2.5; the 8.2 alias is a nightly. The single-node legs want a
+  # release or RC at or above the 8.2.0 floor.
+  resolve-servers:
+    name: Resolve servers
     needs: resolve-commit
     runs-on: ubuntu-latest
+    outputs:
+      matrix: ${{ steps.legs.outputs.matrix }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          ref: ${{ needs.resolve-commit.outputs.sha }}
+
+      - name: Setup JFrog CLI
+        uses: step-security/setup-jfrog-cli@3054b554c0fb4915b3d58847fb7730c593dbb934 # v5.0.0
+        env:
+          JF_PROJECT: ${{ vars.JFROG_PROJECT }}
+        with:
+          oidc-provider-name: ${{ vars.OIDC_PROVIDER_NAME || 'gh-aerospike' }}
+          oidc-audience: ${{ vars.OIDC_AUDIENCE || 'aerospike' }}
+
+      - name: Build the single-node legs
+        id: legs
+        run: |
+          set -euo pipefail
+          repo="$AEROSPIKE_RELEASE_REPO"
+          json=$(jf rt curl -s "/api/docker/${repo%%/*}/v2/${repo#*/}/tags/list")
+          export RELEASE NEWEST
+          RELEASE=$(printf '%s\n' "$json" | python3 .github/resolve-server-tag.py --release)
+          NEWEST=$(printf '%s\n' "$json" | python3 .github/resolve-server-tag.py)
+          echo "Newest release: $RELEASE; newest release or RC: $NEWEST"
+          matrix=$(python3 - <<'PY'
+          import json, os, re
+
+          env = os.environ
+
+          def leg(label, python, tag, repo, canary=False):
+              build = re.match(r"\d+\.\d+\.\d+\.\d+", tag).group(0)
+              return {"label": label, "python": python, "tag": tag, "build": build,
+                      "repo": repo, "canary": canary}
+
+          legs = [leg(f"release {env['RELEASE']}", env["PYTHON_VERSION"],
+                      env["RELEASE"], env["AEROSPIKE_RELEASE_REPO"])]
+          if env["NEWEST"] != env["RELEASE"]:
+              legs.append(leg(f"RC {env['NEWEST']}", env["PYTHON_VERSION"],
+                              env["NEWEST"], env["AEROSPIKE_RELEASE_REPO"], canary=True))
+          legs.append(leg(f"Python {env['OLDEST_PYTHON']}", env["OLDEST_PYTHON"],
+                          env["AEROSPIKE_SERVER_TAG"], env["AEROSPIKE_SERVER_REPO"]))
+          print(json.dumps(legs))
+          PY
+          )
+          echo "matrix=$matrix" >> "$GITHUB_OUTPUT"
+
+  single-node:
+    name: Single node (${{ matrix.label }})
+    needs: [resolve-commit, resolve-servers]
+    runs-on: ubuntu-latest
     timeout-minutes: 90
-    # A red canary must not fail the nightly run.
-    continue-on-error: true
+    # The RC leg reports its own failure below and must not fail the run.
+    continue-on-error: ${{ matrix.canary }}
+    permissions:
+      contents: read
+      id-token: write
+      issues: write
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(needs.resolve-servers.outputs.matrix) }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
@@ -73,47 +142,30 @@ jobs:
 
       - uses: ./.github/actions/install-sdk
         with:
-          python-version: ${{ env.PYTHON_VERSION }}
+          python-version: ${{ matrix.python }}
           jf-project: ${{ vars.JFROG_PROJECT }}
           oidc-provider-name: ${{ vars.OIDC_PROVIDER_NAME || 'gh-aerospike' }}
           oidc-audience: ${{ vars.OIDC_AUDIENCE || 'aerospike' }}
 
-      # Registry tags, not the moving `latest` or `8.2` aliases. `latest` is
-      # still 8.1.2.5; the 8.2 alias is a nightly. This job wants a release
-      # or RC at or above the 8.2.0 floor.
-      - name: Resolve newest release or RC
-        id: resolve
-        run: |
-          set -euo pipefail
-          json=$(jf rt curl -s "/api/docker/database-docker-virtual/v2/aerospike-server-enterprise/tags/list")
-          tag=$(printf '%s\n' "$json" | python3 .github/resolve-server-tag.py)
-          build=$(printf '%s\n' "$tag" | python3 -c 'import re,sys; m=re.match(r"(\d+\.\d+\.\d+\.\d+)", sys.stdin.read().strip()); print(m.group(1) if m else "")')
-          echo "tag=$tag" >> "$GITHUB_OUTPUT"
-          echo "build=$build" >> "$GITHUB_OUTPUT"
-          echo "Resolved server tag: $tag"
-
-      # server-container-repo stays at the action default (the virtual repo),
-      # where releases and RCs are published.
-      - name: Start resolved Aerospike server
+      - name: Start Aerospike server ${{ matrix.tag }}
         id: aerospike
         uses: aerospike/shared-workflows/.github/actions/setup-aerospike-server@e7e19785e3f372ee5bbfa8100f8453e55dd511e5 # server cert SAN includes aerospike-tls; client cert is v3
         with:
-          server-tag: ${{ steps.resolve.outputs.tag }}
+          server-tag: ${{ matrix.tag }}
+          server-container-repo: ${{ matrix.repo }}
           config-file: .github/aerospike.conf
           oidc-provider: ${{ vars.OIDC_PROVIDER_NAME || 'gh-aerospike' }}
           oidc-audience: ${{ vars.OIDC_AUDIENCE || 'aerospike' }}
 
       - name: Assert the server is up and enterprise
         env:
-          EXPECTED_BUILD: ${{ steps.resolve.outputs.build }}
+          EXPECTED_BUILD: ${{ matrix.build }}
         run: python3 .github/assert-server.py
 
       - name: Run unit tests
-        id: unit
         run: python -m pytest tests/unit -v --cov=aerospike_sdk --cov-report=term --cov-fail-under=65
 
       - name: Run integration tests
-        id: integration
         env:
           AEROSPIKE_HOST: 127.0.0.1:3000
           AEROSPIKE_USE_SERVICES_ALTERNATE: "true"
@@ -132,15 +184,26 @@ jobs:
             docker logs --tail 100 "$name" || true
           done
 
-  sc-cluster:
-    name: Multi-node SC (${{ matrix.storage }})
+      - name: Report the RC failure
+        if: failure() && matrix.canary && inputs.ref == 'stage'
+        uses: ./.github/actions/report-nightly-failure
+        with:
+          title: Nightly canary failing on stage
+          sha: ${{ needs.resolve-commit.outputs.sha }}
+          token: ${{ github.token }}
+
+  multi-node:
+    name: Multi-node (${{ matrix.mode }}, ${{ matrix.storage }})
     needs: resolve-commit
     runs-on: ubuntu-latest
     timeout-minutes: 90
     strategy:
       fail-fast: false
       matrix:
-        storage: [persistent, memory]
+        include:
+          - { mode: SC, storage: persistent }
+          - { mode: SC, storage: memory }
+          - { mode: AP, storage: persistent }
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
@@ -166,50 +229,56 @@ jobs:
           fi
           printf '%s\n' "$FEATURES_CONTENT" > "${{ runner.temp }}/features.conf"
 
-      # Both jobs start from aerospike-sc.conf. Memory rewrites the device
-      # block; persistent uses the file as written.
+      # Every leg starts from aerospike-sc.conf. Memory rewrites the device
+      # block and AP drops the strong-consistency line; SC persistent uses the
+      # file as written.
       - name: Prepare server config
         id: config
         env:
+          MODE: ${{ matrix.mode }}
           STORAGE: ${{ matrix.storage }}
         run: |
           set -euo pipefail
           dest="${{ runner.temp }}/aerospike-sc.conf"
           cp .github/aerospike-sc.conf "$dest"
-          if [ "$STORAGE" = "memory" ]; then
-            python3 - "$dest" <<'PY'
-          import pathlib, sys
+          python3 - "$dest" <<'PY'
+          import os, pathlib, sys
           path = pathlib.Path(sys.argv[1])
           text = path.read_text()
-          old = (
-              "    storage-engine device {\n"
-              "        file /opt/aerospike/data/test.dat\n"
-              "        filesize 1G\n"
-              "    }"
-          )
-          new = (
-              "    storage-engine memory {\n"
-              "        data-size 1G\n"
-              "    }"
-          )
-          if old not in text:
-              raise SystemExit("storage-engine device block not found in aerospike-sc.conf")
-          path.write_text(text.replace(old, new, 1))
+
+          def swap(old, new):
+              global text
+              if old not in text:
+                  raise SystemExit(f"{old.strip()!r} not found in aerospike-sc.conf")
+              text = text.replace(old, new, 1)
+
+          if os.environ["STORAGE"] == "memory":
+              swap(
+                  "    storage-engine device {\n"
+                  "        file /opt/aerospike/data/test.dat\n"
+                  "        filesize 1G\n"
+                  "    }",
+                  "    storage-engine memory {\n"
+                  "        data-size 1G\n"
+                  "    }",
+              )
+          if os.environ["MODE"] == "AP":
+              swap("    strong-consistency true\n", "")
+          path.write_text(text)
           PY
-          fi
           echo "path=$dest" >> "$GITHUB_OUTPUT"
 
-      - name: Start 3-node strong-consistency cluster
+      - name: Start 3-node ${{ matrix.mode }} cluster
         id: aerospike
         uses: aerospike/shared-workflows/.github/actions/setup-aerospike-server@e7e19785e3f372ee5bbfa8100f8453e55dd511e5 # server cert SAN includes aerospike-tls; client cert is v3
         with:
           server-tag: ${{ env.AEROSPIKE_SERVER_TAG }}
           server-container-repo: ${{ env.AEROSPIKE_SERVER_REPO }}
           num-nodes: "3"
-          enable-strong-consistency: "true"
+          enable-strong-consistency: ${{ matrix.mode == 'SC' }}
           features-file: ${{ runner.temp }}/features.conf
           config-file: ${{ steps.config.outputs.path }}
-          container-name-prefix: aerospike-sc
+          container-name-prefix: aerospike-multi
           startup-timeout: "90"
           sc-stability-timeout-seconds: "60"
           tools-tag: ${{ env.AEROSPIKE_TOOLS_TAG }}
@@ -230,6 +299,7 @@ jobs:
       # alternate-access-address, and with the flag on the client keeps only
       # the seed. Partitions owned by the other two nodes then fail to route.
       - name: Run integration tests and strong-consistency examples
+        if: matrix.mode == 'SC'
         env:
           AEROSPIKE_HOST: 127.0.0.1:3000
           AEROSPIKE_HOST_SC: 127.0.0.1:3000
@@ -276,6 +346,19 @@ jobs:
           }
           run_example examples/transaction_example.py "after failed transaction (unchanged)"
           run_example examples/roster_example.py "Roster initialization complete."
+
+      # Namespace test is AP here, so the suite takes the AP read and replica
+      # paths across three nodes. The SC suites skip, as they do in PR CI.
+      - name: Run integration tests
+        if: matrix.mode == 'AP'
+        env:
+          AEROSPIKE_HOST: 127.0.0.1:3000
+          AEROSPIKE_USE_SERVICES_ALTERNATE: "false"
+          AEROSPIKE_NAMESPACE: test
+        run: |
+          set -euo pipefail
+          rm -f aerospike.env
+          python -m pytest tests/integration -v
 
       - name: Server logs
         if: failure()
@@ -530,29 +613,24 @@ jobs:
       commit: ${{ needs.resolve-commit.outputs.sha }}
     secrets: inherit
 
-  # The canary is left out: its failures are expected and must not alert.
+  # The RC leg's continue-on-error keeps it from failing single-node, so it
+  # never reaches this job; it reports under its own title.
   report-failure:
     name: Report failure
-    needs: [resolve-commit, sc-cluster, commit-status, security, tls-smoke, l2-proxy]
+    needs:
+      [resolve-commit, resolve-servers, single-node, multi-node, commit-status, security, tls-smoke, l2-proxy]
     if: failure() && inputs.ref == 'stage'
     runs-on: ubuntu-latest
     permissions:
+      contents: read
       issues: write
-    env:
-      GH_TOKEN: ${{ github.token }}
-      GH_REPO: ${{ github.repository }}
-      TITLE: Nightly failing on stage
-      RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
-      SHA: ${{ needs.resolve-commit.outputs.sha }}
     steps:
-      - name: Open or update the failure issue
-        run: |
-          set -euo pipefail
-          body="Nightly run ${RUN_URL} failed on stage at ${SHA:-an unresolved commit}."
-          number=$(gh issue list --state open --search "in:title \"${TITLE}\"" \
-            --json number,title --jq ".[] | select(.title == \"${TITLE}\") | .number" | head -n1)
-          if [[ -n "$number" ]]; then
-            gh issue comment "$number" --body "$body"
-          else
-            gh issue create --title "$TITLE" --body "$body"
-          fi
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          ref: ${{ needs.resolve-commit.outputs.sha || inputs.ref }}
+
+      - uses: ./.github/actions/report-nightly-failure
+        with:
+          title: Nightly failing on stage
+          sha: ${{ needs.resolve-commit.outputs.sha }}
+          token: ${{ github.token }}
