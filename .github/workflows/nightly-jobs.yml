@@ -274,7 +274,7 @@ jobs:
               exit 1
             fi
           }
-          run_example examples/multi_record_transaction_example.py "Overall: SUCCESS"
+          run_example examples/transaction_example.py "after failed transaction (unchanged)"
           run_example examples/roster_example.py "Roster initialization complete."
 
       - name: Server logs
