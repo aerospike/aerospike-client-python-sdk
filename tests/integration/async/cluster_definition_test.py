@@ -15,6 +15,7 @@
 
 """Tests for ClusterDefinition and Cluster."""
 
+import os
 from datetime import timedelta
 
 import pytest
@@ -24,6 +25,17 @@ from aerospike_sdk.exceptions import ConnectionError, ResultCode
 from aerospike_sdk.policy.system_settings import SystemSettings
 from aerospike_sdk.policy import Settings
 from tests.integration.general_auth import apply_general_auth
+
+
+def _skip_without_alternate_access() -> None:
+    """Skip when the cluster publishes no alternate-access-address.
+
+    Every node of a multi-node container cluster would have to advertise the
+    same 127.0.0.1:3000, so such clusters publish none and say so by setting
+    AEROSPIKE_USE_SERVICES_ALTERNATE to false.
+    """
+    if os.environ.get("AEROSPIKE_USE_SERVICES_ALTERNATE", "true").strip().lower() in ("false", "0", "no"):
+        pytest.skip("cluster publishes no alternate-access-address")
 
 
 @pytest.fixture
@@ -111,6 +123,7 @@ async def test_cluster_definition_with_tend_and_login_timeouts(make_cluster_defi
 
 async def test_cluster_definition_services_alternate(aerospike_host):
     """Test ClusterDefinition with services alternate."""
+    _skip_without_alternate_access()
     if ":" in aerospike_host:
         hostname, port_str = aerospike_host.split(":", 1)
         port = int(port_str)
@@ -129,6 +142,7 @@ async def test_cluster_definition_services_alternate(aerospike_host):
 
 async def test_cluster_definition_with_ip_map(aerospike_host):
     """Test ClusterDefinition with an IP translation map."""
+    _skip_without_alternate_access()
     if ":" in aerospike_host:
         hostname, port_str = aerospike_host.split(":", 1)
         port = int(port_str)
