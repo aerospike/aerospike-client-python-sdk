@@ -62,6 +62,8 @@ class TcpGate:
         self._host = host
         self._port = port
         self._allowance = _UNLIMITED
+        self._drop_only = False
+        self._dropped = 0
         self._server: Optional[asyncio.AbstractServer] = None
         self._tasks: set[asyncio.Task] = set()
 
@@ -84,7 +86,25 @@ class TcpGate:
         Set this inside the transaction, immediately before the commit, so the
         allowance covers only the commit's own commands.
         """
+        self._drop_only = False
         self._allowance = count
+
+    def drop_after_client_messages(self, count: int) -> None:
+        """Forward ``count`` more data messages, then drop only the next one.
+
+        The dropped message's connection is closed and the gate disarms, so
+        the client's next attempt goes through. The client has already written
+        the message, so it cannot tell whether the command took effect: this
+        makes one command fail in doubt and lets its retry succeed, which
+        :meth:`refuse_after_client_messages` would fail as well.
+        """
+        self._drop_only = True
+        self._allowance = count
+
+    @property
+    def dropped_message_count(self) -> int:
+        """Data messages swallowed by :meth:`drop_after_client_messages`."""
+        return self._dropped
 
     async def _handle(
         self,
@@ -174,6 +194,9 @@ class TcpGate:
         if self._allowance == _UNLIMITED:
             return True
         if self._allowance <= 0:
+            if self._drop_only:
+                self._allowance = _UNLIMITED
+                self._dropped += 1
             return False
         self._allowance -= 1
         return True
@@ -205,9 +228,9 @@ def threaded_gate(host: str, port: int) -> Iterator[TcpGate]:
     Running one on a daemon thread keeps the fault injection identical for both
     runtimes rather than growing a second, differently-behaved harness.
 
-    ``refuse_after_client_messages`` is a plain attribute write, so it is safe
-    to call from the test thread; opening and closing are not, and go through
-    the loop.
+    ``refuse_after_client_messages`` and ``drop_after_client_messages`` are
+    plain attribute writes, so they are safe to call from the test thread;
+    opening and closing are not, and go through the loop.
 
     Usage::
 

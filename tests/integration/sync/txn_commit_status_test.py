@@ -17,9 +17,10 @@
 
 Deliberately narrower than the async suite. What it protects is the part that
 is genuinely written twice: ``sync/transactional_session.py`` has its own
-``commit``, ``abort`` and ``__exit__``, so the rule about which failures keep
-the transaction open is implemented separately there and would not be caught
-by any amount of async coverage.
+``commit``, ``abort`` and ``__exit__``, and ``sync/session.py`` its own
+``do_in_transaction``, so the rules about which failures keep the transaction
+open and which re-issue the commit are implemented separately there and would
+not be caught by any amount of async coverage.
 """
 
 from __future__ import annotations
@@ -30,9 +31,10 @@ import time
 import pytest
 
 from aerospike_native import TxnState
-from aerospike_sdk import DataSet
+from aerospike_sdk import Behavior, DataSet
 from aerospike_sdk.sync import ClusterDefinition
 from aerospike_sdk.exceptions import CommitError, ResultCode, TransactionError
+from aerospike_sdk.policy import Settings
 
 from integration.tcp_gate import threaded_gate
 
@@ -45,6 +47,12 @@ NAMESPACE = os.environ.get("AEROSPIKE_SC_NAMESPACE", "test_sc").strip() or "test
 # Cut before the mark-roll-forward reaches the server: the commit's outcome is
 # then unknown rather than cleanly failed.
 BEFORE_MARK_ROLL_FORWARD = 0
+
+# One attempt per commit command. Otherwise mark-roll-forward retries itself on
+# a new connection, and the failure never reaches the commit re-issue under test.
+SINGLE_ATTEMPT_ROLL = Behavior.DEFAULT.derive_with_changes(
+    "sync-single-attempt-roll", system_txn_roll=Settings(max_retries=0),
+)
 
 
 def _gated_cluster(gate):
@@ -83,3 +91,28 @@ class TestSyncCommitFailedIsRetryable:
             # Refusing an abort must not finalize what it refused to end.
             assert tx._txn is not None
             assert tx._finalized is False
+
+    def test_do_in_transaction_reissues_an_in_doubt_commit(self, aerospike_host_sc_single):
+        host, _, port = aerospike_host_sc_single.rpartition(":")
+        with threaded_gate(host, int(port)) as gate, _gated_cluster(gate) as cluster:
+            session = cluster.create_session(SINGLE_ATTEMPT_ROLL)
+            key = DataSet.of(NAMESPACE, "gate_commit").id(
+                f"sync_reissued_{time.monotonic_ns()}"
+            )
+            session.upsert(key).put({BIN_NAME: 1}).execute()
+            attempts = 0
+
+            def operation(tx):
+                nonlocal attempts
+                attempts += 1
+                tx.upsert(key).put({BIN_NAME: 2}).execute()
+                gate.drop_after_client_messages(BEFORE_MARK_ROLL_FORWARD)
+
+            session.do_in_transaction(operation, max_attempts=3, sleep_between_retries=0.0)
+
+            # The first commit really failed, so landing can only come from
+            # re-issuing it.
+            assert gate.dropped_message_count == 1
+            assert attempts == 1
+            record = session.query(key).execute().first_or_raise().record_or_raise()
+            assert record.bins[BIN_NAME] == 2

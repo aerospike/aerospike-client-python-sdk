@@ -528,6 +528,13 @@ class Session(
     ) -> Any:
         """Run a callable inside a retrying multi-record transaction (synchronous).
 
+        Retries the whole block when the attempt ends in a transient conflict
+        (``MRT_BLOCKED`` or ``MRT_VERSION_MISMATCH``) or in a failed commit. A
+        commit that fails **in doubt** may still land, so the block is never
+        run again for it: only the commit is re-issued, from the attempts the
+        block left over, until it resolves, the attempts run out, or the
+        transaction expires.
+
         Args:
             operation: Callable accepting a :class:`TransactionalSession`.
             max_attempts: Maximum total attempts (initial + retries). Must be
@@ -545,7 +552,9 @@ class Session(
         Raises:
             ValueError: If ``max_attempts`` is given and is less than 1.
             CommitError: The commit's roll-forward was abandoned (not
-                retried: the server will eventually commit those writes).
+                retried: the server will eventually commit those writes),
+                or the commit was still failing in doubt when the attempts
+                ran out.
             AerospikeError: The last-seen transient error after retries
                 are exhausted, or any non-transient error from ``operation``.
 
@@ -576,7 +585,11 @@ class Session(
                 tx = self.transaction()
                 tx._count_on_enter = False
                 with tx as tx_session:
-                    return operation(tx_session)
+                    result = operation(tx_session)
+                    # Inside the block: leaving it finalizes the transaction,
+                    # and an in-doubt commit can only be resolved while open.
+                    tx_session._commit_retrying_in_doubt(attempts - attempt, sleep_seconds)
+                    return result
             except AerospikeError as exc:
                 last_exc = exc
                 if not is_retryable_txn_error(exc):

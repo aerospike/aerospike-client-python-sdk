@@ -22,7 +22,7 @@ from types import SimpleNamespace
 import pytest
 
 from aerospike_sdk import Behavior, Key, Txn
-from aerospike_native import BatchPolicy
+from aerospike_native import BatchPolicy, TxnState
 from aerospike_native.exceptions import AerospikeError as PncAerospikeError
 from aerospike_sdk.exceptions import AerospikeError, ResultCode
 
@@ -90,6 +90,23 @@ class _FakePncClient:
 
     async def abort(self, txn):
         self.aborts.append(txn)
+
+
+class _InDoubtCommitClient(_FakePncClient):
+    """Fails the first ``failures`` commits in doubt, as the client core does:
+    the transaction is left in ``COMMIT_FAILED``."""
+
+    def __init__(self, failures, result_code=ResultCode.TIMEOUT):
+        super().__init__()
+        self._failures = failures
+        self._result_code = result_code
+
+    def _commit(self, txn):
+        if self._failures:
+            self._failures -= 1
+            txn.state = TxnState.COMMIT_FAILED
+            raise _MrtError(self._result_code)
+        self.commits.append(txn)
 
 
 class TestGate:
@@ -230,6 +247,35 @@ class TestBlockingRunner:
         assert len(sleeps) == 1
         assert 0.005 <= sleeps[0] <= 0.015
 
+    def test_in_doubt_commit_is_reissued_without_rerunning_the_batch(self):
+        pnc = _InDoubtCommitClient(failures=2)
+        calls: list = []
+
+        def attempt(txn):
+            calls.append(txn)
+            return "ok"
+
+        assert run_in_implicit_txn_blocking(pnc, _settings(attempts=3), attempt) == "ok"
+        assert len(calls) == 1
+        assert len(pnc.commits) == 1
+        assert pnc.aborts == []
+
+    def test_in_doubt_commit_raises_when_attempts_run_out(self):
+        pnc = _InDoubtCommitClient(failures=3)
+        calls: list = []
+
+        with pytest.raises(_MrtError):
+            run_in_implicit_txn_blocking(pnc, _settings(attempts=3), calls.append)
+        assert len(calls) == 1
+        assert pnc.aborts == []
+
+    def test_expired_transaction_is_not_recommitted(self):
+        pnc = _InDoubtCommitClient(failures=1, result_code=ResultCode.MRT_EXPIRED)
+
+        with pytest.raises(_MrtError):
+            run_in_implicit_txn_blocking(pnc, _settings(attempts=3), lambda txn: "ok")
+        assert pnc.commits == []
+
 
 class TestAsyncRunner:
 
@@ -271,6 +317,44 @@ class TestAsyncRunner:
         with pytest.raises(_MrtError):
             await run_in_implicit_txn(pnc, _settings(), attempt)
         assert len(pnc.aborts) == 1
+        assert pnc.commits == []
+
+    @pytest.mark.asyncio
+    async def test_in_doubt_commit_is_reissued_without_rerunning_the_batch(self):
+        pnc = _InDoubtCommitClient(failures=2)
+        calls: list = []
+
+        async def attempt(txn):
+            calls.append(txn)
+            return "ok"
+
+        assert await run_in_implicit_txn(pnc, _settings(attempts=3), attempt) == "ok"
+        assert len(calls) == 1
+        assert len(pnc.commits) == 1
+        assert pnc.aborts == []
+
+    @pytest.mark.asyncio
+    async def test_in_doubt_commit_raises_when_attempts_run_out(self):
+        pnc = _InDoubtCommitClient(failures=3)
+        calls: list = []
+
+        async def attempt(txn):
+            calls.append(txn)
+
+        with pytest.raises(_MrtError):
+            await run_in_implicit_txn(pnc, _settings(attempts=3), attempt)
+        assert len(calls) == 1
+        assert pnc.aborts == []
+
+    @pytest.mark.asyncio
+    async def test_expired_transaction_is_not_recommitted(self):
+        pnc = _InDoubtCommitClient(failures=1, result_code=ResultCode.MRT_EXPIRED)
+
+        async def attempt(txn):
+            return "ok"
+
+        with pytest.raises(_MrtError):
+            await run_in_implicit_txn(pnc, _settings(attempts=3), attempt)
         assert pnc.commits == []
 
 

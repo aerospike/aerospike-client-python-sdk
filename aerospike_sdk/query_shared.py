@@ -116,7 +116,6 @@ from aerospike_sdk.aio.operations.cdt_read import (
 from aerospike_sdk.aio.operations.cdt_write import (
     CdtWriteBuilder,
     CdtWriteInvertableBuilder,
-    _DEFAULT_MAP_POLICY,
     _UNORDERED_LIST_POLICY,
     _resolve_list_policy,
     _resolve_map_policy,
@@ -3140,7 +3139,8 @@ class _BinWriteSteps(Generic[_W]):
 
         Args:
             items: Mapping or sequence of ``(key, value)`` pairs.
-            order: Map key order for the policy.
+            order: Key order for the map when this write creates it
+                (default ``KEY_ORDERED``). An existing map keeps its order.
             persist_index: Maintain a persistent index on the map.
             no_fail: Do not raise on write failures.
             partial: Allow partial success for bulk operations.
@@ -3170,7 +3170,8 @@ class _BinWriteSteps(Generic[_W]):
 
         Args:
             items: Mapping or sequence of ``(key, value)`` pairs.
-            order: Map key order for the policy.
+            order: Key order for the map when this write creates it
+                (default ``KEY_ORDERED``). An existing map keeps its order.
             persist_index: Maintain a persistent index on the map.
             no_fail: Do not raise on write failures.
             partial: Allow partial success for bulk operations.
@@ -3197,7 +3198,8 @@ class _BinWriteSteps(Generic[_W]):
 
         Args:
             items: Key-value pairs to update for existing keys only.
-            order: Map key order for the policy.
+            order: Key order for the map when this write creates it
+                (default ``KEY_ORDERED``). An existing map keeps its order.
             persist_index: Maintain a persistent index on the map.
             no_fail: Do not raise on write failures.
             partial: Allow partial success for bulk operations.
@@ -4709,7 +4711,7 @@ class _BinWriteSteps(Generic[_W]):
         """
         return self._parent.add_operation(StringOperation.b64_decode(self._bin))
 
-    def str_regex_compare(self, pattern: str, flags: int | StringWriteFlags | StringRegexFlags = 0) -> _W:
+    def str_regex_compare(self, pattern: str, flags: int | StringRegexFlags = 0) -> _W:
         """Register a regex-compare read: ``True`` iff ``pattern`` matches this bin.
 
         Uses ICU regex syntax. Combine ``StringRegexFlags`` constants with
@@ -4735,12 +4737,12 @@ class _BinWriteSteps(Generic[_W]):
             The parent builder, for chaining.
         """
         return self._parent.add_operation(
-            StringOperation.regex_compare(self._bin, pattern, int(flags)),
+            StringOperation.regex_compare(self._bin, pattern, flags),
         )
 
     # ---- String modifies ----------------------------------------------------
 
-    def str_insert(self, index: int, value: str, *, flags: int | StringWriteFlags | StringRegexFlags = 0) -> _W:
+    def str_insert(self, index: int, value: str, *, flags: int | StringWriteFlags = 0) -> _W:
         """Register an insert modify: splice ``value`` into this bin at codepoint ``index``.
 
         Negative ``index`` counts from the end of the string. Out-of-bounds
@@ -4756,10 +4758,10 @@ class _BinWriteSteps(Generic[_W]):
             The parent builder, for chaining.
         """
         return self._parent.add_operation(
-            StringOperation.insert(self._bin, index, value, flags=int(flags)),
+            StringOperation.insert(self._bin, index, value, flags=flags),
         )
 
-    def str_overwrite(self, index: int, value: str, *, flags: int | StringWriteFlags | StringRegexFlags = 0) -> _W:
+    def str_overwrite(self, index: int, value: str, *, flags: int | StringWriteFlags = 0) -> _W:
         """Register an overwrite modify: overwrite codepoints starting at ``index`` with ``value``.
 
         May extend the bin's length when ``value`` runs past the end.
@@ -4768,10 +4770,10 @@ class _BinWriteSteps(Generic[_W]):
             The parent builder, for chaining.
         """
         return self._parent.add_operation(
-            StringOperation.overwrite(self._bin, index, value, flags=int(flags)),
+            StringOperation.overwrite(self._bin, index, value, flags=flags),
         )
 
-    def str_concat(self, value: Union[str, List[str]], *, flags: int | StringWriteFlags | StringRegexFlags = 0) -> _W:
+    def str_concat(self, value: Union[str, List[str]], *, flags: int | StringWriteFlags = 0) -> _W:
         """Register a concat modify: append ``value`` (single string or list of strings).
 
         The wire format is always list-of-strings — passing a single
@@ -4785,10 +4787,10 @@ class _BinWriteSteps(Generic[_W]):
             The parent builder, for chaining.
         """
         return self._parent.add_operation(
-            StringOperation.concat(self._bin, value, flags=int(flags)),
+            StringOperation.concat(self._bin, value, flags=flags),
         )
 
-    def str_append(self, value: str, *, flags: int | StringWriteFlags | StringRegexFlags = 0) -> _W:
+    def str_append(self, value: str, *, flags: int | StringWriteFlags = 0) -> _W:
         """Register an append modify: add ``value`` to the end of the bin.
 
         The single-value form (server sub-op 67). Use :meth:`str_concat` for
@@ -4802,10 +4804,10 @@ class _BinWriteSteps(Generic[_W]):
             The parent builder, for chaining.
         """
         return self._parent.add_operation(
-            StringOperation.append(self._bin, value, flags=int(flags)),
+            StringOperation.append(self._bin, value, flags=flags),
         )
 
-    def str_prepend(self, value: str, *, flags: int | StringWriteFlags | StringRegexFlags = 0) -> _W:
+    def str_prepend(self, value: str, *, flags: int | StringWriteFlags = 0) -> _W:
         """Register a prepend modify: add ``value`` to the start of the bin.
 
         Distinct from :meth:`str_insert` at index 0 — this is the server's
@@ -4819,11 +4821,11 @@ class _BinWriteSteps(Generic[_W]):
             The parent builder, for chaining.
         """
         return self._parent.add_operation(
-            StringOperation.prepend(self._bin, value, flags=int(flags)),
+            StringOperation.prepend(self._bin, value, flags=flags),
         )
 
     def str_snip(
-        self, start: int, end: int | None = None, *, flags: int | StringWriteFlags | StringRegexFlags = 0,
+        self, start: int, end: int | None = None, *, flags: int | StringWriteFlags = 0,
     ) -> _W:
         """Register a snip modify: remove the half-open codepoint range ``[start, end)``.
 
@@ -4846,11 +4848,11 @@ class _BinWriteSteps(Generic[_W]):
             The parent builder, for chaining.
         """
         return self._parent.add_operation(
-            StringOperation.snip(self._bin, start, end, flags=int(flags)),
+            StringOperation.snip(self._bin, start, end, flags=flags),
         )
 
     def str_replace(
-        self, needle: str, replacement: str, *, flags: int | StringWriteFlags | StringRegexFlags = 0,
+        self, needle: str, replacement: str, *, flags: int | StringWriteFlags = 0,
     ) -> _W:
         """Register a replace modify: replace the first occurrence of ``needle``.
 
@@ -4860,15 +4862,15 @@ class _BinWriteSteps(Generic[_W]):
             The parent builder, for chaining.
         """
         return self._parent.add_operation(
-            StringOperation.replace(self._bin, needle, replacement, flags=int(flags)),
+            StringOperation.replace(self._bin, needle, replacement, flags=flags),
         )
 
     def str_replace_all(
-        self, needle: str, replacement: str, *, flags: int | StringWriteFlags | StringRegexFlags = 0,
+        self, needle: str, replacement: str, *, flags: int | StringWriteFlags = 0,
     ) -> _W:
         """Register a replace-all modify: replace every occurrence of ``needle``."""
         return self._parent.add_operation(
-            StringOperation.replace_all(self._bin, needle, replacement, flags=int(flags)),
+            StringOperation.replace_all(self._bin, needle, replacement, flags=flags),
         )
 
     def str_regex_replace(
@@ -4884,8 +4886,8 @@ class _BinWriteSteps(Generic[_W]):
         Note:
             ``flags`` is :class:`StringRegexFlags` (regex behavior); the
             :class:`StringWriteFlags` bitmask travels in ``write_flags``.
-            ``CREATE_ONLY`` is a ``PARAMETER_ERROR`` here because a regex
-            replace cannot create a bin.
+            ``CREATE_ONLY`` raises ``ValueError`` when the op is built,
+            because a regex replace cannot create a bin.
 
         Server returns ``OP_NOT_APPLICABLE`` (subcode
         ``SubCode.OPNOT_STRING_REGEX_LIMIT_EXCEEDED``) if matching exceeds
@@ -4913,70 +4915,70 @@ class _BinWriteSteps(Generic[_W]):
         """
         return self._parent.add_operation(
             StringOperation.regex_replace(
-                self._bin, pattern, replacement, int(flags), write_flags=int(write_flags),
+                self._bin, pattern, replacement, flags, write_flags=write_flags,
             ),
         )
 
-    def str_upper(self, *, flags: int | StringWriteFlags | StringRegexFlags = 0) -> _W:
+    def str_upper(self, *, flags: int | StringWriteFlags = 0) -> _W:
         """Register an upper modify: uppercase the bin in place."""
-        return self._parent.add_operation(StringOperation.upper(self._bin, flags=int(flags)))
+        return self._parent.add_operation(StringOperation.upper(self._bin, flags=flags))
 
-    def str_lower(self, *, flags: int | StringWriteFlags | StringRegexFlags = 0) -> _W:
+    def str_lower(self, *, flags: int | StringWriteFlags = 0) -> _W:
         """Register a lower modify: lowercase the bin in place."""
-        return self._parent.add_operation(StringOperation.lower(self._bin, flags=int(flags)))
+        return self._parent.add_operation(StringOperation.lower(self._bin, flags=flags))
 
-    def str_case_fold(self, *, flags: int | StringWriteFlags | StringRegexFlags = 0) -> _W:
+    def str_case_fold(self, *, flags: int | StringWriteFlags = 0) -> _W:
         """Register a case-fold modify: locale-independent lowercase, useful for comparison keys."""
-        return self._parent.add_operation(StringOperation.case_fold(self._bin, flags=int(flags)))
+        return self._parent.add_operation(StringOperation.case_fold(self._bin, flags=flags))
 
-    def str_normalize_nfc(self, *, flags: int | StringWriteFlags | StringRegexFlags = 0) -> _W:
+    def str_normalize_nfc(self, *, flags: int | StringWriteFlags = 0) -> _W:
         """Register a normalize-NFC modify: Unicode NFC normalization in place.
 
         Already-normalized strings are unchanged.
         """
-        return self._parent.add_operation(StringOperation.normalize_nfc(self._bin, flags=int(flags)))
+        return self._parent.add_operation(StringOperation.normalize_nfc(self._bin, flags=flags))
 
-    def str_trim_start(self, *, flags: int | StringWriteFlags | StringRegexFlags = 0) -> _W:
+    def str_trim_start(self, *, flags: int | StringWriteFlags = 0) -> _W:
         """Register a trim-start modify: strip whitespace from the start of the bin."""
-        return self._parent.add_operation(StringOperation.trim_start(self._bin, flags=int(flags)))
+        return self._parent.add_operation(StringOperation.trim_start(self._bin, flags=flags))
 
-    def str_trim_end(self, *, flags: int | StringWriteFlags | StringRegexFlags = 0) -> _W:
+    def str_trim_end(self, *, flags: int | StringWriteFlags = 0) -> _W:
         """Register a trim-end modify: strip whitespace from the end of the bin."""
-        return self._parent.add_operation(StringOperation.trim_end(self._bin, flags=int(flags)))
+        return self._parent.add_operation(StringOperation.trim_end(self._bin, flags=flags))
 
-    def str_trim(self, *, flags: int | StringWriteFlags | StringRegexFlags = 0) -> _W:
+    def str_trim(self, *, flags: int | StringWriteFlags = 0) -> _W:
         """Register a trim modify: strip whitespace from both ends of the bin."""
-        return self._parent.add_operation(StringOperation.trim(self._bin, flags=int(flags)))
+        return self._parent.add_operation(StringOperation.trim(self._bin, flags=flags))
 
     def str_pad_start(
-        self, target_length: int, pad_string: str, *, flags: int | StringWriteFlags | StringRegexFlags = 0,
+        self, target_length: int, pad_string: str, *, flags: int | StringWriteFlags = 0,
     ) -> _W:
         """Register a pad-start modify: left-pad with ``pad_string`` to ``target_length`` codepoints.
 
         No-op when the bin is already at or above ``target_length``.
         """
         return self._parent.add_operation(
-            StringOperation.pad_start(self._bin, target_length, pad_string, flags=int(flags)),
+            StringOperation.pad_start(self._bin, target_length, pad_string, flags=flags),
         )
 
     def str_pad_end(
-        self, target_length: int, pad_string: str, *, flags: int | StringWriteFlags | StringRegexFlags = 0,
+        self, target_length: int, pad_string: str, *, flags: int | StringWriteFlags = 0,
     ) -> _W:
         """Register a pad-end modify: right-pad with ``pad_string`` to ``target_length`` codepoints.
 
         No-op when the bin is already at or above ``target_length``.
         """
         return self._parent.add_operation(
-            StringOperation.pad_end(self._bin, target_length, pad_string, flags=int(flags)),
+            StringOperation.pad_end(self._bin, target_length, pad_string, flags=flags),
         )
 
-    def str_repeat(self, count: int, *, flags: int | StringWriteFlags | StringRegexFlags = 0) -> _W:
+    def str_repeat(self, count: int, *, flags: int | StringWriteFlags = 0) -> _W:
         """Register a repeat modify: repeat the bin contents ``count`` times.
 
         ``count`` must be non-negative.
         """
         return self._parent.add_operation(
-            StringOperation.repeat(self._bin, count, flags=int(flags)),
+            StringOperation.repeat(self._bin, count, flags=flags),
         )
 
     def read_as_string(self) -> _W:
@@ -5175,8 +5177,10 @@ class _BinWriteSteps(Generic[_W]):
 
         Args:
             key: Map key to target.
-            create_type: If set, use a create-on-missing context for this key
-                with the given map key order.
+            create_type: Key order for the bin's map, if this path or write
+                has to create it. The ``map_*_items`` verbs also create the
+                map they write into at *key* with it. A write's own
+                ``order`` wins; unset, a created map is ``KEY_ORDERED``.
 
         Returns:
             :class:`CdtWriteBuilder` for writing the targeted element(s).
@@ -5193,7 +5197,8 @@ class _BinWriteSteps(Generic[_W]):
             MapReturnType, is_map=True,
             bin_name=b, to_ctx=to_ctx,
             set_to_factory=lambda v, mp: MapOperation.put(b, key, v, mp),
-            add_factory=lambda v: MapOperation.increment_value(b, key, v, _DEFAULT_MAP_POLICY),
+            add_factory=lambda v, mp: MapOperation.increment_value(b, key, v, mp),
+            map_order=create_type,
         )
 
     def on_map_rank(self, rank: int) -> CdtWriteBuilder[_W]:
@@ -6193,7 +6198,7 @@ class QueryBinBuilder(_WriteVerbs[_WriteSegmentBuilderBase], Generic[_T]):
         self._parent.add_operation(StringOperation.b64_decode(self._bin))  # type: ignore[union-attr]
         return self._parent
 
-    def str_regex_compare(self, pattern: str, flags: int | StringWriteFlags | StringRegexFlags = 0) -> _T:
+    def str_regex_compare(self, pattern: str, flags: int | StringRegexFlags = 0) -> _T:
         """Read a bool: ``True`` iff the ICU regex ``pattern`` matches this bin.
 
         ``flags`` is an OR-combined :class:`StringRegexFlags` bitmask.
@@ -6203,7 +6208,7 @@ class QueryBinBuilder(_WriteVerbs[_WriteSegmentBuilderBase], Generic[_T]):
         the server's regex resource budget.
         """
         self._parent.add_operation(  # type: ignore[union-attr]
-            StringOperation.regex_compare(self._bin, pattern, int(flags)),
+            StringOperation.regex_compare(self._bin, pattern, flags),
         )
         return self._parent
 

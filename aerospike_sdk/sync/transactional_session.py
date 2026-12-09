@@ -17,6 +17,7 @@
 
 from __future__ import annotations
 
+import time
 import typing
 
 import types
@@ -25,11 +26,12 @@ from typing import Any, Dict, List, Optional, TYPE_CHECKING
 
 from aerospike_native import Key, Record, ResultCode, Txn, TxnState
 
-from aerospike_sdk.exceptions import _convert_pnc_exception
+from aerospike_sdk.exceptions import AerospikeError, _convert_pnc_exception
 from aerospike_sdk.metrics import usage
 from aerospike_sdk.policy.policy_mapper import to_txn_roll_policy, to_txn_verify_policy
 from aerospike_sdk.sync.session import Session
 from aerospike_sdk.transactional_session_shared import TransactionalSessionBase
+from aerospike_sdk.txn_shared import is_retryable_commit_error, retry_delay_seconds
 from aerospike_sdk.txn_status import TxnStatus, _from_abort, _from_commit
 
 if TYPE_CHECKING:
@@ -189,6 +191,30 @@ class TransactionalSession(TransactionalSessionBase, Session):
         self._final_code = ResultCode.TXN_ALREADY_COMMITTED
         self._txn = None
         return _from_commit(status)
+
+    def _commit_retrying_in_doubt(self, attempts: int, sleep_seconds: float) -> None:
+        """Commit, re-issuing only the commit while it fails in doubt.
+
+        Re-running the block instead could apply its writes twice, since the
+        first commit may still land. ``attempts`` counts this commit and every
+        re-issue. A block that already committed or aborted is left as it is.
+        """
+        if self._finalized or self._txn is None:
+            return
+        for attempt in range(attempts):
+            try:
+                self.commit()
+                return
+            except AerospikeError as exc:
+                if (
+                    attempt + 1 >= attempts
+                    or not self._commit_is_retryable()
+                    or not is_retryable_commit_error(exc)
+                ):
+                    raise
+                delay = retry_delay_seconds(exc, sleep_seconds)
+                if delay > 0:
+                    time.sleep(delay)
 
     def _commit_is_retryable(self) -> bool:
         """Whether a failed commit left the transaction resolvable by retrying.

@@ -753,7 +753,8 @@ def _built_policies(cell, settings: Settings) -> list:
     retryable = kind is RETRYABLE
     if shape is OpShape.POINT:
         return [_snapshot(policy_mapper.to_write_policy(settings))]
-    # A root behavior whose every cell resolves to exactly *settings*.
+    # Every cell resolves to exactly *settings*: the ALL patch sets every
+    # field, so nothing inherited from DEFAULT shows through.
     behavior = Behavior(_name(), {Scope.ALL: settings})
     if shape is OpShape.QUERY:
         return [_snapshot(make_background_write_policy(

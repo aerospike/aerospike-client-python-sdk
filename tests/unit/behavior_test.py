@@ -399,6 +399,13 @@ class TestParentProperty:
         assert child.parent is parent
         assert child.parent.parent is Behavior.DEFAULT
 
+    def test_constructor_without_parent_inherits_default(self):
+        behavior = Behavior("no-parent", {Scope.ALL: Settings(max_retries=7)})
+        assert behavior.parent is Behavior.DEFAULT
+        write_sc = behavior.get_settings(OpKind.WRITE_RETRYABLE, OpShape.POINT, Mode.SC)
+        assert write_sc.durable_delete is True
+        assert write_sc.max_retries == 7
+
 
 class TestChildrenProperty:
     """Verify the children property tracks all behaviors derived from

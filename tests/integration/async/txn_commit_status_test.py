@@ -36,8 +36,9 @@ import time
 import pytest
 
 from aerospike_native import CommitErrorType, TxnState
-from aerospike_sdk import ClusterDefinition, DataSet, Host, TxnStatus
+from aerospike_sdk import Behavior, ClusterDefinition, DataSet, Host, TxnStatus
 from aerospike_sdk.exceptions import CommitError, ResultCode, TransactionError
+from aerospike_sdk.policy import Settings
 
 from integration.tcp_gate import TcpGate
 
@@ -55,6 +56,12 @@ BEFORE_MARK_ROLL_FORWARD = 0
 THROUGH_MARK_ROLL_FORWARD = 1
 # Also let the roll-forward through, so the monitor close is what fails.
 THROUGH_ROLL_FORWARD = 2
+
+# One attempt per commit command. Otherwise mark-roll-forward retries itself on
+# a new connection, and the failure never reaches the commit re-issue under test.
+SINGLE_ATTEMPT_ROLL = Behavior.DEFAULT.derive_with_changes(
+    "single-attempt-roll", system_txn_roll=Settings(max_retries=0),
+)
 
 
 async def _gated_cluster(gate: TcpGate):
@@ -147,17 +154,51 @@ class TestAbandonedMonitorClose:
 
 
 class TestInDoubtMarkRollForward:
-    """The commit may still advance, so the block must not be run a second time."""
+    """The commit may still advance, so only the commit is re-issued, never the block."""
 
-    async def test_in_doubt_mark_roll_forward_is_not_retried(
-        self, aerospike_host_sc_single
-    ):
-        """Re-running could apply the same writes twice; the caller decides instead."""
+    async def test_in_doubt_commit_is_reissued_and_lands(self, aerospike_host_sc_single):
         host, _, port = aerospike_host_sc_single.rpartition(":")
         async with await TcpGate.open(host, int(port)) as gate:
             cluster = await _gated_cluster(gate)
             try:
-                session = cluster.create_session()
+                session = cluster.create_session(SINGLE_ATTEMPT_ROLL)
+                key = DataSet.of(NAMESPACE, "gate_commit").id(
+                    f"reissued_{time.monotonic_ns()}"
+                )
+                await session.upsert(key).put({BIN_NAME: 1}).execute()
+                attempts = 0
+
+                async def operation(tx):
+                    nonlocal attempts
+                    attempts += 1
+                    await tx.upsert(key).put({BIN_NAME: 2}).execute()
+                    gate.drop_after_client_messages(BEFORE_MARK_ROLL_FORWARD)
+                    return "committed"
+
+                result = await session.do_in_transaction(
+                    operation, max_attempts=3, sleep_between_retries=0.0
+                )
+
+                # The first commit really failed, so landing can only come from
+                # re-issuing it.
+                assert gate.dropped_message_count == 1
+                assert result == "committed"
+                assert attempts == 1
+                stream = await session.query(key).execute()
+                record = (await stream.first_or_raise()).record_or_raise()
+                assert record.bins[BIN_NAME] == 2
+            finally:
+                await cluster.close()
+
+    async def test_in_doubt_commit_that_keeps_failing_is_raised(
+        self, aerospike_host_sc_single
+    ):
+        """Re-running the block could apply the same writes twice."""
+        host, _, port = aerospike_host_sc_single.rpartition(":")
+        async with await TcpGate.open(host, int(port)) as gate:
+            cluster = await _gated_cluster(gate)
+            try:
+                session = cluster.create_session(SINGLE_ATTEMPT_ROLL)
                 # An in-doubt commit leaves the transaction unresolved, so the
                 # record stays locked; a fresh key keeps the test re-runnable.
                 key = DataSet.of(NAMESPACE, "gate_commit").id(
