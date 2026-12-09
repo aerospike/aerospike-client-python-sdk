@@ -182,7 +182,12 @@ class Behavior:
 
     @property
     def children(self) -> List[Behavior]:
-        """Behaviors derived from this one via :meth:`derive_with_changes`."""
+        """Behaviors layered directly on this one.
+
+        These are the behaviors made with :meth:`derive_with_changes` or
+        constructed with this one as ``parent``. For :attr:`DEFAULT` that
+        includes every behavior constructed without a ``parent``.
+        """
         return list(self._children)
 
     def get_settings(
