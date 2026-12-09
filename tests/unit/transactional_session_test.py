@@ -185,6 +185,44 @@ async def test_roll_forward_abandoned_raises_on_explicit_commit(
     assert len(sdk_client._async_client.abort_calls) == 0
 
 
+@pytest.mark.parametrize(
+    ("result_code", "commits"),
+    [(ResultCode.TIMEOUT, 2), (ResultCode.MRT_EXPIRED, 1)],
+    ids=["in_doubt_is_reissued", "expired_is_not"],
+)
+async def test_do_in_transaction_reissues_an_in_doubt_commit_unless_expired(
+    sdk_client: _FakeSdkClient, result_code: ResultCode, commits: int,
+) -> None:
+    pnc = sdk_client._async_client
+    sdk_client._sdk_settings = SimpleNamespace(transactions=None)
+
+    async def commit(txn, *, verify_policy=None, roll_policy=None):
+        pnc.commit_calls.append(txn)
+        if len(pnc.commit_calls) == 1:
+            txn.state = TxnState.COMMIT_FAILED
+            raise CommitError("mark roll-forward failed", result_code=result_code, in_doubt=True)
+        return CommitStatus.OK
+
+    pnc.commit = commit
+    blocks: list = []
+
+    async def block(tx):
+        blocks.append(tx)
+        return "done"
+
+    session = Session(client=sdk_client, behavior=Behavior.DEFAULT)  # type: ignore[arg-type]
+    if result_code == ResultCode.MRT_EXPIRED:
+        with pytest.raises(CommitError):
+            await session.do_in_transaction(block, max_attempts=3, sleep_between_retries=0)
+    else:
+        assert await session.do_in_transaction(
+            block, max_attempts=3, sleep_between_retries=0,
+        ) == "done"
+    assert len(pnc.commit_calls) == commits
+    assert len(blocks) == 1
+    assert pnc.abort_calls == []
+
+
 async def test_roll_forward_abandoned_raises_on_clean_exit(
     tx_session: TransactionalSession,
     sdk_client: _FakeSdkClient,

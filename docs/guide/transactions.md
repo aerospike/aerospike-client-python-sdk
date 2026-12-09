@@ -89,7 +89,8 @@ result = await session.do_in_transaction(
 ```
 
 Non-transient errors raised inside the callable abort the transaction
-and re-raise without retry.
+and re-raise without retry. A commit that fails in doubt is never retried by
+re-running the block; see [When a Commit Fails In Doubt](#txn-in-doubt).
 
 ## Sync
 
@@ -154,6 +155,7 @@ task = await (
 )
 ```
 
+(txn-in-doubt)=
 ## When a Commit Fails In Doubt
 
 Most commit failures end the transaction: it is finalized, and the session
@@ -186,6 +188,13 @@ A `with` block that exits while a transaction is in this state leaves it alone
 rather than attempting an abort it knows will be refused — which also keeps the
 original `CommitError` from being replaced by the refusal. Handling the retry
 means calling `commit()` explicitly, inside the block.
+
+`do_in_transaction` handles it for you. It re-issues only the commit, never the
+block, since the first commit may still land and re-running the block could
+apply its writes twice. The re-issues come out of the attempts the block left
+over, with the same pause between them, and stop early if the transaction has
+expired. If the commit is still in doubt when the attempts run out, the
+`CommitError` is raised. Implicit batch-write transactions behave the same way.
 
 ## Tuning the Verify and Roll Phases
 
@@ -345,7 +354,7 @@ waits.
 
 | Error | Meaning |
 |-------|---------|
-| `CommitError` | The commit's verify or roll phase failed. `commit_error_type` names the stage, and `verify_records` / `roll_records` carry the per-key outcomes when available, so you can tell whether anything landed. The `in_doubt` flag — carried by every `AerospikeError`, see [Error Handling](error-handling.md) — indicates whether writes may have reached the server. `do_in_transaction` retries verify and mark-roll-forward failures automatically. An abandoned roll-forward (`commit_error_type` `ROLL_FORWARD_ABANDONED`) is **not** retried: those writes are still provisional and the server will eventually commit them. Retrying would open a second transaction on the same keys. `TxnStatus.ROLL_FORWARD_CLOSE_ABANDONED` is still a successful commit — the writes are durable and only monitor cleanup was left to the server. |
+| `CommitError` | The commit's verify or roll phase failed. `commit_error_type` names the stage, and `verify_records` / `roll_records` carry the per-key outcomes when available, so you can tell whether anything landed. The `in_doubt` flag — carried by every `AerospikeError`, see [Error Handling](error-handling.md) — indicates whether writes may have reached the server. `do_in_transaction` re-runs the block after a clean verify or mark-roll-forward failure, and re-issues only the commit after one in doubt. An abandoned roll-forward (`commit_error_type` `ROLL_FORWARD_ABANDONED`) is **not** retried: those writes are still provisional and the server will eventually commit them. Retrying would open a second transaction on the same keys. `TxnStatus.ROLL_FORWARD_CLOSE_ABANDONED` is still a successful commit — the writes are durable and only monitor cleanup was left to the server. |
 | `MRT_BLOCKED` | Another transaction has one of the records locked. Retry after a pause. |
 | `MRT_VERSION_MISMATCH` | A non-transactional write raced with the transaction. Retry immediately. |
 | `MRT_EXPIRED` | Transaction monitor TTL elapsed before commit. |

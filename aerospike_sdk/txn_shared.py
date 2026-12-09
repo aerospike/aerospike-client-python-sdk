@@ -81,6 +81,23 @@ def is_retryable_txn_error(exc: BaseException) -> bool:
     return getattr(exc, "result_code", None) in RETRYABLE_TXN_CODES
 
 
+def is_retryable_commit_error(exc: BaseException) -> bool:
+    """Report whether re-issuing a commit that failed in doubt may still land it.
+
+    Only meaningful while the transaction is still open after the failure,
+    which the client core signals by leaving it in ``COMMIT_FAILED``; the
+    caller checks that. An expired transaction can no longer commit, so
+    re-issuing would only spend attempts.
+
+    Args:
+        exc: The exception the commit raised.
+
+    Returns:
+        ``True`` when another commit may succeed.
+    """
+    return getattr(exc, "result_code", None) != ResultCode.MRT_EXPIRED
+
+
 def retry_delay_seconds(exc: BaseException, sleep_seconds: float) -> float:
     """Return how long to pause before retrying after a retryable failure.
 
