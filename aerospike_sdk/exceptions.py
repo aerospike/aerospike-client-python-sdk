@@ -206,8 +206,8 @@ class ConnectionError(AerospikeError):
 class SeedDiscoveryError(ConnectionError):
     """Raised when the seed candidate provider fails and no seed is left.
 
-    Raised by ``connect()`` when the provider fails and the cluster
-    definition has no hosts of its own to fall back to. A failed periodic
+    Raised by ``connect()`` when the provider fails, or returns no host, and
+    the cluster definition has no hosts of its own to fall back to. A failed periodic
     refresh on a running client keeps the last good seeds and is logged
     instead.
 
@@ -231,8 +231,8 @@ class AddressTranslationError(ConnectionError):
     The translator had no mapping for an advertised address while
     ``on_miss`` is ``STRICT`` (``ResultCode.TRANSLATION_MISS``), or mapped
     two nodes to the same address (``ResultCode.TRANSLATION_COLLISION``).
-    The client skips such a node and logs why, so this surfaces only where a
-    caller is handed the failure itself.
+    The client skips such a peer and logs why. ``connect()`` raises it when a
+    strict miss on the seeds themselves leaves none to connect to.
 
     Attributes:
         result_code: ``ResultCode.TRANSLATION_MISS`` or

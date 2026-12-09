@@ -255,7 +255,6 @@ _AWS_KEYS: _KeyMap = {
     "port": ("port", "port"),
     "tls_name": ("tls_name", str),
     "timeout_ms": ("timeout", "positive"),
-    "init_timeout_ms": ("init_timeout", "positive"),
     "endpoint": ("endpoint", str),
 }
 _SEED_PROVIDERS = ("static", "dns", "aws-tags")

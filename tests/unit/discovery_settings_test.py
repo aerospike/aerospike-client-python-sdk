@@ -233,7 +233,6 @@ system:
         address_field: public_dns
         port: 3100
         timeout_ms: 200
-        init_timeout_ms: 5000
         endpoint: http://127.0.0.1:9999
 """
 
@@ -261,7 +260,7 @@ class TestDiscoveryBlock:
             "tag:role": ["aerospike"], "tag:env": ["prod", "staging"],
         }
         assert provider.address_field == AwsAddressField.PUBLIC_DNS
-        assert (provider.port, provider.timeout, provider.init_timeout) == (3100, 200, 5000)
+        assert (provider.port, provider.timeout) == (3100, 200)
         assert provider.endpoint == "http://127.0.0.1:9999"
 
     def test_a_reloaded_provider_compares_by_value(self):
