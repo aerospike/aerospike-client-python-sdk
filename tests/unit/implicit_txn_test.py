@@ -333,6 +333,30 @@ class TestAsyncRunner:
         assert len(pnc.commits) == 1
         assert pnc.aborts == []
 
+    @pytest.mark.asyncio
+    async def test_in_doubt_commit_raises_when_attempts_run_out(self):
+        pnc = _InDoubtCommitClient(failures=3)
+        calls: list = []
+
+        async def attempt(txn):
+            calls.append(txn)
+
+        with pytest.raises(_MrtError):
+            await run_in_implicit_txn(pnc, _settings(attempts=3), attempt)
+        assert len(calls) == 1
+        assert pnc.aborts == []
+
+    @pytest.mark.asyncio
+    async def test_expired_transaction_is_not_recommitted(self):
+        pnc = _InDoubtCommitClient(failures=1, result_code=ResultCode.MRT_EXPIRED)
+
+        async def attempt(txn):
+            return "ok"
+
+        with pytest.raises(_MrtError):
+            await run_in_implicit_txn(pnc, _settings(attempts=3), attempt)
+        assert pnc.commits == []
+
 
 def _ok_rows(count):
     return [
