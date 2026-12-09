@@ -55,7 +55,7 @@ from aerospike_sdk.aio.operations.cdt_read import (
     _value_list,
 )
 
-_DEFAULT_MAP_POLICY = MapPolicy(None, None)
+_DEFAULT_MAP_POLICY = MapPolicy(MapOrder.KEY_ORDERED, None)
 _UNORDERED_LIST_POLICY = ListPolicy(None, None)
 _ORDERED_LIST_POLICY = ListPolicy(ListOrderType.ORDERED, None)
 
@@ -100,8 +100,14 @@ def _resolve_map_policy(
     no_fail: bool = False,
     partial: bool = False,
 ) -> MapPolicy:
-    """Build a ``MapPolicy`` from base flags plus caller-supplied options."""
-    flags = base_flags
+    """Build a ``MapPolicy`` from base flags plus caller-supplied options.
+
+    An unset *order* means ``KEY_ORDERED``: the order only matters when the
+    write creates the map, and an existing map keeps its stored order.
+    """
+    if order is None:
+        order = MapOrder.KEY_ORDERED
+    flags = int(base_flags)
     if no_fail:
         flags |= MapWriteFlags.NO_FAIL
     if partial:
@@ -110,6 +116,8 @@ def _resolve_map_policy(
         return MapPolicy.new_with_flags_and_persisted_index(order, flags)
     if flags:
         return MapPolicy.new_with_flags(order, flags)
+    if order == MapOrder.KEY_ORDERED:
+        return _DEFAULT_MAP_POLICY
     return MapPolicy(order, None)
 
 
@@ -203,7 +211,7 @@ class CdtWriteBuilder(_RemoveMixin, CdtReadBuilder[T]):
             )
     """
 
-    __slots__ = ("_remove_factory", "_set_to_factory", "_add_factory")
+    __slots__ = ("_remove_factory", "_set_to_factory", "_add_factory", "_map_order")
 
     def __init__(
         self,
@@ -217,7 +225,8 @@ class CdtWriteBuilder(_RemoveMixin, CdtReadBuilder[T]):
         ctx: Sequence[Any] = (),
         to_ctx: Callable[[], Any] | None = None,
         set_to_factory: Callable[[Any, MapPolicy], Any] | None = None,
-        add_factory: Callable[[Any], Any] | None = None,
+        add_factory: Callable[[Any, MapPolicy], Any] | None = None,
+        map_order: MapOrder | None = None,
         filterable: bool = True,
     ) -> None:
         super().__init__(
@@ -227,6 +236,7 @@ class CdtWriteBuilder(_RemoveMixin, CdtReadBuilder[T]):
         self._remove_factory = remove_factory
         self._set_to_factory = set_to_factory
         self._add_factory = add_factory
+        self._map_order = map_order
 
     def _build_navigated(
         self, *, op_factory: Callable[[Any], Any],
@@ -242,6 +252,7 @@ class CdtWriteBuilder(_RemoveMixin, CdtReadBuilder[T]):
             bin_name=self._bin_name, ctx=ctx, to_ctx=to_ctx,
             set_to_factory=extra.get("set_to_factory"),
             add_factory=extra.get("add_factory"),
+            map_order=extra.get("map_order"),
             filterable=filterable,
         )
 
@@ -252,8 +263,11 @@ class CdtWriteBuilder(_RemoveMixin, CdtReadBuilder[T]):
 
         Args:
             key: Map key to target.
-            create_type: If set, use a create-on-missing context for this key
-                with the given map key order.
+            create_type: Key order for the map that holds *key*, if this
+                path or write has to create that map. The ``map_*_items``
+                verbs also create the map they write into at *key* with it.
+                A write's own ``order`` wins; unset, a created map is
+                ``KEY_ORDERED``.
 
         Returns:
             :class:`CdtWriteBuilder` for writing the targeted element.
@@ -267,7 +281,8 @@ class CdtWriteBuilder(_RemoveMixin, CdtReadBuilder[T]):
             op_factory=lambda rt: MapOperation.get_by_key(b, key, rt).set_context(ctx_l),
             remove_factory=lambda rt: MapOperation.remove_by_key(b, key, rt).set_context(ctx_l),
             set_to_factory=lambda v, mp: MapOperation.put(b, key, v, mp).set_context(ctx_l),
-            add_factory=lambda v: MapOperation.increment_value(b, key, v, _DEFAULT_MAP_POLICY).set_context(ctx_l),
+            add_factory=lambda v, mp: MapOperation.increment_value(b, key, v, mp).set_context(ctx_l),
+            map_order=create_type,
             rt_cls=MapReturnType, is_map=True,
             ctx=new_ctx, to_ctx=to_ctx,
         )
@@ -599,7 +614,9 @@ class CdtWriteBuilder(_RemoveMixin, CdtReadBuilder[T]):
                 with ``create_only``.
             no_fail: Turn the ``create_only`` / ``update_only`` failure into
                 a silent no-op.
-            order: Key order for the map when this write creates it.
+            order: Key order for the map when this write creates it. Falls
+                back to the ``create_type`` given to ``on_map_key()``, then
+                to ``KEY_ORDERED``. An existing map keeps its stored order.
             persist_index: Maintain a persistent index on the map. Applies to
                 top-level maps only; the server ignores it on a nested map.
 
@@ -607,6 +624,7 @@ class CdtWriteBuilder(_RemoveMixin, CdtReadBuilder[T]):
 
             .bin("m").on_map_key("color").set_to("blue")
             .bin("m").on_map_key("color").set_to("blue", create_only=True, no_fail=True)
+            .bin("m").on_map_key("color").set_to("blue", order=MapOrder.UNORDERED)
 
         Returns:
             The parent builder for chaining.
@@ -621,6 +639,8 @@ class CdtWriteBuilder(_RemoveMixin, CdtReadBuilder[T]):
         """
         if self._set_to_factory is None:
             raise TypeError("set_to() requires on_map_key() navigation")
+        if order is None:
+            order = self._map_order
         if create_only or update_only or no_fail or persist_index or order is not None:
             policy = _resolve_map_entry_policy(
                 create_only=create_only, update_only=update_only, no_fail=no_fail,
@@ -635,6 +655,9 @@ class CdtWriteBuilder(_RemoveMixin, CdtReadBuilder[T]):
     def add(self, value: Any) -> T:
         """Increment the value at the current CDT path.
 
+        A map this write creates takes the ``create_type`` given to
+        ``on_map_key()``, else ``KEY_ORDERED``.
+
         Args:
             value: Numeric value to add.
 
@@ -646,7 +669,9 @@ class CdtWriteBuilder(_RemoveMixin, CdtReadBuilder[T]):
         """
         if self._add_factory is None:
             raise TypeError("add() requires on_map_key() navigation")
-        op = self._add_factory(value)
+        order = self._map_order
+        policy = _DEFAULT_MAP_POLICY if order is None else MapPolicy(order, None)
+        op = self._add_factory(value, policy)
         self._parent.add_operation(op)  # type: ignore[union-attr]
         return self._parent
 
@@ -675,7 +700,9 @@ class CdtWriteBuilder(_RemoveMixin, CdtReadBuilder[T]):
 
         Args:
             items: Mapping or sequence of ``(key, value)`` pairs.
-            order: Map key order for the policy.
+            order: Key order for the map when this write creates it. Falls
+                back to the ``create_type`` given to ``on_map_key()``, then
+                to ``KEY_ORDERED``. An existing map keeps its order.
             persist_index: Maintain a persistent index on the map.
             no_fail: Do not raise on write failures.
             partial: Allow partial success for bulk operations.
@@ -687,7 +714,8 @@ class CdtWriteBuilder(_RemoveMixin, CdtReadBuilder[T]):
         pairs = _map_item_pairs(items)
         policy = _resolve_map_policy(
             MapWriteFlags.DEFAULT,
-            order=order, persist_index=persist_index,
+            order=self._map_order if order is None else order,
+            persist_index=persist_index,
             no_fail=no_fail, partial=partial,
         )
         op = MapOperation.put_items(
@@ -708,7 +736,9 @@ class CdtWriteBuilder(_RemoveMixin, CdtReadBuilder[T]):
 
         Args:
             items: Mapping or sequence of ``(key, value)`` pairs.
-            order: Map key order for the policy.
+            order: Key order for the map when this write creates it. Falls
+                back to the ``create_type`` given to ``on_map_key()``, then
+                to ``KEY_ORDERED``. An existing map keeps its order.
             persist_index: Maintain a persistent index on the map.
             no_fail: Do not raise on write failures.
             partial: Allow partial success for bulk operations.
@@ -720,7 +750,8 @@ class CdtWriteBuilder(_RemoveMixin, CdtReadBuilder[T]):
         pairs = _map_item_pairs(items)
         policy = _resolve_map_policy(
             MapWriteFlags.CREATE_ONLY,
-            order=order, persist_index=persist_index,
+            order=self._map_order if order is None else order,
+            persist_index=persist_index,
             no_fail=no_fail, partial=partial,
         )
         op = MapOperation.put_items(
@@ -741,7 +772,9 @@ class CdtWriteBuilder(_RemoveMixin, CdtReadBuilder[T]):
 
         Args:
             items: Mapping or sequence of ``(key, value)`` pairs.
-            order: Map key order for the policy.
+            order: Key order for the map when this write creates it. Falls
+                back to the ``create_type`` given to ``on_map_key()``, then
+                to ``KEY_ORDERED``. An existing map keeps its order.
             persist_index: Maintain a persistent index on the map.
             no_fail: Do not raise on write failures.
             partial: Allow partial success for bulk operations.
@@ -753,7 +786,8 @@ class CdtWriteBuilder(_RemoveMixin, CdtReadBuilder[T]):
         pairs = _map_item_pairs(items)
         policy = _resolve_map_policy(
             MapWriteFlags.UPDATE_ONLY,
-            order=order, persist_index=persist_index,
+            order=self._map_order if order is None else order,
+            persist_index=persist_index,
             no_fail=no_fail, partial=partial,
         )
         op = MapOperation.put_items(

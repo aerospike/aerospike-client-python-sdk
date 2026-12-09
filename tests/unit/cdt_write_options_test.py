@@ -27,6 +27,7 @@ from aerospike_sdk import Key, ListOrderType, ListWriteFlags, MapOrder, MapWrite
 from aerospike_native import ListPolicy, MapPolicy
 
 from aerospike_sdk.aio.operations.cdt_write import (
+    _DEFAULT_MAP_POLICY,
     _resolve_list_policy,
     _resolve_map_policy,
     _UNORDERED_LIST_POLICY,
@@ -90,13 +91,19 @@ class TestResolveListPolicy:
 
 class TestResolveMapPolicy:
 
-    def test_no_flags_returns_default(self):
+    def test_no_flags_returns_key_ordered_default(self):
         policy = _resolve_map_policy(MapWriteFlags.DEFAULT)
-        assert isinstance(policy, MapPolicy)
+        assert policy is _DEFAULT_MAP_POLICY
+        assert policy.order == MapOrder.KEY_ORDERED
 
     def test_base_flags_preserved(self):
         policy = _resolve_map_policy(MapWriteFlags.CREATE_ONLY)
-        assert isinstance(policy, MapPolicy)
+        assert policy.raw_flags == int(MapWriteFlags.CREATE_ONLY)
+        assert policy.order == MapOrder.KEY_ORDERED
+
+    def test_explicit_unordered_kept(self):
+        policy = _resolve_map_policy(MapWriteFlags.DEFAULT, order=MapOrder.UNORDERED)
+        assert policy.order == MapOrder.UNORDERED
 
     def test_no_fail_combined(self):
         policy = _resolve_map_policy(

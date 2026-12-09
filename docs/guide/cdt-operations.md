@@ -168,7 +168,7 @@ flags, the same idiom the HLL write verbs use:
 | `create_only` | Write only when the key is absent; fail with `ELEMENT_EXISTS` if it is present. Mutually exclusive with `update_only`. |
 | `update_only` | Write only when the key is present; fail with `ELEMENT_NOT_FOUND` if it is absent. Mutually exclusive with `create_only`. |
 | `no_fail` | Turn the `create_only` / `update_only` failure into a silent no-op. Has no effect on other server-side errors. |
-| `order` | Key order for the map when this write creates it. |
+| `order` | Key order for the map when this write creates it. Defaults to the `create_type` given to `on_map_key()`, then to `MapOrder.KEY_ORDERED`. An existing map keeps its stored order. |
 | `persist_index` | Maintain a persistent index on the map. Top-level maps only; the server ignores it on a nested map. |
 
 Passing both `create_only=True` and `update_only=True` raises `ValueError`
@@ -309,13 +309,18 @@ stream = await (
 top_three = (await stream.first_or_raise()).record.bins["scores"]   # SortedMap
 ```
 
-Maps created through the CDT surface take their order from the operation
-instead, so `SortedMap` is not needed there:
+Maps created through the CDT surface are `KEY_ORDERED` by default, so
+`SortedMap` is not needed there. That covers the bin's map and any map created
+along an `on_map_key()` path. `on_map_key(key, create_type=...)` sets the order
+of the map that holds `key` when the write creates it, and the `map_*_items`
+verbs apply it to the map they write into at `key` as well. A write's own
+`order` wins over both:
 
 ```python
 await (
     session.update(users.id(1))
-    .bin("settings").map_upsert_items({"theme": "dark"}, order=MapOrder.KEY_ORDERED)
+    .bin("settings").map_upsert_items({"theme": "dark"})     # KEY_ORDERED
+    .bin("tags").map_upsert_items({"new": 1}, order=MapOrder.UNORDERED)
     .execute()
 )
 ```
