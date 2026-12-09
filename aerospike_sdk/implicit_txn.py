@@ -39,11 +39,12 @@ import logging
 import time
 from typing import Any, Awaitable, Callable, Optional, TypeVar
 
-from aerospike_native import BatchPolicy, Txn
+from aerospike_native import BatchPolicy, Txn, TxnState
 
 from aerospike_sdk.loggers import SdkLoggers
 from aerospike_sdk.policy.behavior_settings import Mode
 from aerospike_sdk.txn_shared import (
+    is_retryable_commit_error,
     is_retryable_txn_error,
     resolve_retry_plan,
     retry_delay_seconds,
@@ -87,6 +88,43 @@ def _should_retry(exc: BaseException, attempt: int, attempts: int) -> bool:
     return is_retryable_txn_error(exc)
 
 
+def _commit_in_doubt(txn: Txn, exc: BaseException) -> bool:
+    """Whether a failed commit left ``txn`` open for another commit to resolve."""
+    return txn.state == TxnState.COMMIT_FAILED and is_retryable_commit_error(exc)
+
+
+async def _commit(pnc_client: Any, txn: Txn, attempts: int, sleep_seconds: float) -> None:
+    """Commit, re-issuing only the commit while it fails in doubt.
+
+    Re-running the batch instead could apply its writes twice, since the
+    first commit may still land.
+    """
+    for attempt in range(attempts):
+        try:
+            await pnc_client.commit(txn)
+            return
+        except Exception as exc:
+            if attempt + 1 >= attempts or not _commit_in_doubt(txn, exc):
+                raise
+            delay = retry_delay_seconds(exc, sleep_seconds)
+            if delay > 0:
+                await asyncio.sleep(delay)
+
+
+def _commit_blocking(pnc_client: Any, txn: Txn, attempts: int, sleep_seconds: float) -> None:
+    """Blocking sibling of :func:`_commit`."""
+    for attempt in range(attempts):
+        try:
+            pnc_client.commit_blocking(txn)
+            return
+        except Exception as exc:
+            if attempt + 1 >= attempts or not _commit_in_doubt(txn, exc):
+                raise
+            delay = retry_delay_seconds(exc, sleep_seconds)
+            if delay > 0:
+                time.sleep(delay)
+
+
 async def run_in_implicit_txn(
     pnc_client: Any,
     transactions: Any,
@@ -102,16 +140,22 @@ async def run_in_implicit_txn(
     whole attempt with a new transaction, up to
     ``transactions.number_of_attempts`` times. A version mismatch retries
     immediately; anything else waits a jittered
-    ``transactions.sleep_between_attempts`` first.
+    ``transactions.sleep_between_attempts`` first. A commit that fails in
+    doubt is never restarted: only the commit is re-issued, from the
+    attempts left over.
     """
     attempts, sleep_seconds = resolve_retry_plan(transactions)
     for attempt in range(attempts):
         txn = Txn()
         try:
             result = await attempt_fn(txn)
-            await pnc_client.commit(txn)
+            await _commit(pnc_client, txn, attempts - attempt, sleep_seconds)
             return result
         except Exception as exc:
+            if txn.state == TxnState.COMMIT_FAILED:
+                # The commit may still land: an abort is refused, and a fresh
+                # attempt could apply the writes twice.
+                raise
             try:
                 await pnc_client.abort(txn)
             except Exception:
@@ -139,9 +183,13 @@ def run_in_implicit_txn_blocking(
         txn = Txn()
         try:
             result = attempt_fn(txn)
-            pnc_client.commit_blocking(txn)
+            _commit_blocking(pnc_client, txn, attempts - attempt, sleep_seconds)
             return result
         except Exception as exc:
+            if txn.state == TxnState.COMMIT_FAILED:
+                # The commit may still land: an abort is refused, and a fresh
+                # attempt could apply the writes twice.
+                raise
             try:
                 pnc_client.abort_blocking(txn)
             except Exception:
