@@ -30,6 +30,25 @@ await (
 )
 ```
 
+(writing-a-dataclass)=
+### Writing a Dataclass
+
+`dataclasses.asdict()` turns a dataclass into that dict, one bin per field; a nested dataclass
+becomes a map bin. Field names become bin names, so keep them within the server's bin-name
+length limit. [Reading into a Dataclass](#reading-into-a-dataclass) covers the way back.
+
+```python
+from dataclasses import asdict, dataclass
+
+@dataclass
+class User:
+    name: str
+    age: int
+    active: bool = True
+
+await session.upsert(users.id(1)).put(asdict(User("Alice", 30))).execute()
+```
+
 ## Bin Chaining
 
 Set bins individually with the chainable `.bin().set_to()` pattern — useful when

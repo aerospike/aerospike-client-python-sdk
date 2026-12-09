@@ -68,6 +68,22 @@ stream = await (
 )
 ```
 
+### Open-ended Ranges
+
+`SpecialValue.INFINITY` as the upper bound leaves a key or value range open at the top, and
+`SpecialValue.WILDCARD` matches any value in its position:
+
+```python
+from aerospike_sdk import SpecialValue
+
+# Every score of 25 or more
+stream = await (
+    session.query(users.id(1))
+    .bin("scores").on_list_value_range(25, SpecialValue.INFINITY).get_values()
+    .execute()
+)
+```
+
 ### Collection Metadata
 
 ```python
