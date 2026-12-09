@@ -4,8 +4,11 @@
 # The native core is built from source on the runner, the way the harness builds every
 # client, so no package index or credential is needed there. L5_PNC_COMMIT is the
 # aerospike-client-python-native commit to build; keep it on the commit the SDK's
-# pinned dev wheel was built from.
+# pinned dev wheel was built from, as a full SHA: pip reuses a cached wheel built from a git
+# URL only when the ref is a full commit hash. L5_SETUP installs rustup with no compiler: the
+# native build installs the one its rust-toolchain.toml pins, so that file must exist at
+# L5_PNC_COMMIT.
 L5_PNC_COMMIT='8e1227956610772b830ba16dad6bc551a26fe78b'
-L5_SETUP='sudo dnf install -y -q python3.11 python3.11-pip gcc git && curl -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal'
+L5_SETUP='sudo dnf install -y -q python3.11 python3.11-pip gcc git && curl -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain none'
 L5_BUILD='source "$HOME/.cargo/env" && python3.11 -m venv .l5-venv && .l5-venv/bin/pip install -q --upgrade pip && .l5-venv/bin/pip install -q "git+https://github.com/aerospike/aerospike-client-python-native@'"$L5_PNC_COMMIT"'" && .l5-venv/bin/pip install -q --no-deps . && .l5-venv/bin/pip install -q "typing_extensions>=4.0.0" "pyyaml>=6.0"'
 L5_DRIVER='.l5-venv/bin/python tests/l5_aws/driver.py'

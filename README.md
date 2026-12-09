@@ -196,7 +196,7 @@ asyncio.run(main())
 ```
 
 The same surface is available without asyncio — no `async`/`await`, no event
-loop. See [Sync usage](docs/guide/connecting.md#sync-usage) in the connecting
+loop. See [Sync usage](https://github.com/aerospike/aerospike-client-python-sdk/blob/main/docs/guide/connecting.md#sync-usage) in the connecting
 guide for the sync variant of this program.
 
 See the [Quick Start guide](https://aerospike.com/docs/develop/client/sdk/) for
@@ -205,7 +205,7 @@ covers every public class and method in detail.
 
 ## Examples
 
-Runnable, self-contained scripts live in [`examples/`](examples/) — one file per
+Runnable, self-contained scripts live in [`examples/`](https://github.com/aerospike/aerospike-client-python-sdk/tree/main/examples) — one file per
 topic (`query_examples.py`, `string_operations_example.py`, `batch_example.py`,
 `common_example.py`, `transaction_example.py`, the SDK-config set, and
 more). Each is a standalone program; run one directly or run them all:
@@ -248,8 +248,8 @@ Connection variables are the same ones the test suite uses — see
 Two API shapes: the chained builder for filters, batch operations, and error
 handlers; the fast-path `session.get`/`session.put` for single-key work.
 For the full decision guide — including free-threaded Python and `AsyncPool` —
-see [`docs/guide/performance.md`](docs/guide/performance.md); for the measured
-numbers and methodology, see [`docs/guide/benchmarking.md`](docs/guide/benchmarking.md).
+see [`docs/guide/performance.md`](https://github.com/aerospike/aerospike-client-python-sdk/blob/main/docs/guide/performance.md); for the measured
+numbers and methodology, see [`docs/guide/benchmarking.md`](https://github.com/aerospike/aerospike-client-python-sdk/blob/main/docs/guide/benchmarking.md).
 
 ## Documentation
 
@@ -362,13 +362,13 @@ silently measures your working tree instead of the build you pinned. With only
 
 `python -m benchmarks.compare` is a maintainer tool rather than a tester one: it
 drives several client repositories side by side and expects a pyenv environment
-per repository. See [`benchmarks/README.md`](benchmarks/README.md) for the full
-flag reference and [`docs/guide/benchmarking.md`](docs/guide/benchmarking.md)
+per repository. See [`benchmarks/README.md`](https://github.com/aerospike/aerospike-client-python-sdk/blob/main/benchmarks/README.md) for the full
+flag reference and [`docs/guide/benchmarking.md`](https://github.com/aerospike/aerospike-client-python-sdk/blob/main/docs/guide/benchmarking.md)
 for methodology.
 
 ## License
 
-Apache License 2.0. See [LICENSE](LICENSE) for details.
+Apache License 2.0. See [LICENSE](https://github.com/aerospike/aerospike-client-python-sdk/blob/main/LICENSE) for details.
 
 ---
 

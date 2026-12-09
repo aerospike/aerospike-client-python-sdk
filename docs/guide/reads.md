@@ -363,6 +363,28 @@ async for result in stream:
     record = result.record_or_raise()
 ```
 
+(reading-into-a-dataclass)=
+### Reading into a Dataclass
+
+`record.bins` is a dict keyed by bin name, so a dataclass written with
+[`asdict()`](#writing-a-dataclass) comes back with `User(**record.bins)`. Select the
+dataclass's fields as bins: a bin with no matching field would make the constructor raise
+`TypeError`.
+
+```python
+from dataclasses import fields
+
+stream = await (
+    session.query(users.id(1))
+    .bins(*(f.name for f in fields(User)))
+    .execute()
+)
+user = User(**(await stream.first_or_raise()).record.bins)
+```
+
+A nested dataclass comes back as a plain dict; rebuild it by hand, for example
+`Address(**bins["address"])`.
+
 ## Query Hints
 
 Influence secondary index selection with [`QueryHint`](../api/query-hint.md):

@@ -32,6 +32,8 @@ from aerospike_sdk.policy.behavior import Behavior
 from aerospike_sdk.policy.behavior_settings import Scope, Settings
 from tests.integration.namespace import general_namespace
 
+from .durable_delete_support import delete_keys_durable
+
 
 def _bad_expression():
     """A type-mismatched comparison (int vs float) that the server rejects at
@@ -435,7 +437,7 @@ class TestErrorDetailCdtSubCodes:
         _skip_unless(supports_error_detail)
         session = _session(cluster, ErrorDetailVerbosity.MESSAGE)
         key = _DS.id("edv-hll-fold")
-        await session.delete(key).execute()
+        await delete_keys_durable(session, [key])
         await session.upsert(key).bin(_BIN).hll_init(HllConfig.of(8)).execute()
         exc = await _failure(session.upsert(key).bin(_BIN).hll_fold(14).execute())
         _assert_sub_code(
@@ -478,7 +480,7 @@ class TestErrorDetailRecordLevel:
         _skip_unless(supports_error_detail)
         session = _session(cluster, ErrorDetailVerbosity.MESSAGE)
         key = _DS.id("edv-replace-missing")
-        await session.delete(key).execute()
+        await delete_keys_durable(session, [key])
         exc = await _failure(session.replace_if_exists(key).bin(_BIN).set_to(1).execute())
         _assert_no_sub_code(exc, ResultCode.KEY_NOT_FOUND_ERROR)
 

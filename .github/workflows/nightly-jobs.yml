@@ -1,0 +1,636 @@
+name: Nightly jobs
+
+# Pull-request CI (.github/workflows/build-test.yml) is one node of the minimum
+# supported server, with no security, no TLS, and no strong consistency. The
+# suites that need those shapes skip. Nightly is the matrix below, on the newest
+# supported Python unless a job says otherwise. nightly.yml calls this file from
+# stage, so a change here takes effect once it merges there.
+#
+# 1. Single node — the full suite three ways: the newest release (blocking; the
+#    features gated above 8.2.0, such as vectors, run only here), the newest RC
+#    when it is newer than that release (non-blocking), and the oldest supported
+#    Python on pinned 8.2.0.0 (blocking).
+# 2. Multi-node — pinned 8.2.0.0, blocking, 3 nodes. SC with persistent storage,
+#    SC with memory storage (rosters, MRTs, SC across nodes), and AP.
+# 3. Commit status — pinned 8.2.0.0, blocking. Single-node SC for the gated
+#    commit tests. roster.py only prepares that cluster; it is not a test.
+# 4. Security / auth — pinned 8.2.0.0, blocking. string_masking_test.
+# 5. TLS — pinned 8.2.0.0, blocking.
+# 6. L2 proxy — discovery-l2-proxy.yml against the same commit. Its build cache
+#    is saved from the default branch, where every pull request can restore it.
+#
+# A failed run against stage opens a "Nightly failing on stage" issue, or
+# comments on the open one. A failed RC leg does the same under "Nightly canary
+# failing on stage", without failing the run.
+
+on:
+  workflow_call:
+    inputs:
+      ref:
+        description: Branch, tag or commit to test
+        required: true
+        type: string
+
+permissions:
+  contents: read
+  id-token: write
+
+env:
+  JF_URL: https://artifact.aerospike.io
+  PYTHON_VERSION: "3.15"
+  # Pinned jobs (multi-node, commit status, security, TLS, oldest Python).
+  # resolve-servers picks the newest release and RC when the run starts.
+  AEROSPIKE_SERVER_TAG: "8.2.0.0"
+  AEROSPIKE_SERVER_REPO: database-docker-test-local/aerospike-server-enterprise
+  # Releases and RCs are published here, and this is the server action's default.
+  AEROSPIKE_RELEASE_REPO: database-docker-virtual/aerospike-server-enterprise
+  OLDEST_PYTHON: "3.11"
+  # Keep the tag and the image reference together. The server action pulls the
+  # tag; the role grant and the authenticated build check reuse the image.
+  AEROSPIKE_TOOLS_TAG: 12.1.1_2
+  AEROSPIKE_TOOLS_IMAGE: aerospike.jfrog.io/database-docker-virtual/aerospike-tools:12.1.1_2
+
+jobs:
+  # Every job tests this one commit, even if the ref moves during the run.
+  resolve-commit:
+    name: Resolve commit
+    runs-on: ubuntu-latest
+    outputs:
+      sha: ${{ steps.sha.outputs.sha }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          ref: ${{ inputs.ref }}
+
+      - name: Record the commit
+        id: sha
+        run: echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+
+  # Registry tags, not the moving `latest` or `8.2` aliases. `latest` is
+  # still 8.1.2.5; the 8.2 alias is a nightly. The single-node legs want a
+  # release or RC at or above the 8.2.0 floor.
+  resolve-servers:
+    name: Resolve servers
+    needs: resolve-commit
+    runs-on: ubuntu-latest
+    outputs:
+      matrix: ${{ steps.legs.outputs.matrix }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          ref: ${{ needs.resolve-commit.outputs.sha }}
+
+      - name: Setup JFrog CLI
+        uses: step-security/setup-jfrog-cli@3054b554c0fb4915b3d58847fb7730c593dbb934 # v5.0.0
+        env:
+          JF_PROJECT: ${{ vars.JFROG_PROJECT }}
+        with:
+          oidc-provider-name: ${{ vars.OIDC_PROVIDER_NAME || 'gh-aerospike' }}
+          oidc-audience: ${{ vars.OIDC_AUDIENCE || 'aerospike' }}
+
+      - name: Build the single-node legs
+        id: legs
+        run: |
+          set -euo pipefail
+          repo="$AEROSPIKE_RELEASE_REPO"
+          json=$(jf rt curl -s "/api/docker/${repo%%/*}/v2/${repo#*/}/tags/list")
+          export RELEASE NEWEST
+          RELEASE=$(printf '%s\n' "$json" | python3 .github/resolve-server-tag.py --release)
+          NEWEST=$(printf '%s\n' "$json" | python3 .github/resolve-server-tag.py)
+          echo "Newest release: $RELEASE; newest release or RC: $NEWEST"
+          matrix=$(python3 - <<'PY'
+          import json, os, re
+
+          env = os.environ
+
+          def leg(label, python, tag, repo, canary=False):
+              build = re.match(r"\d+\.\d+\.\d+\.\d+", tag).group(0)
+              return {"label": label, "python": python, "tag": tag, "build": build,
+                      "repo": repo, "canary": canary}
+
+          legs = [leg(f"release {env['RELEASE']}", env["PYTHON_VERSION"],
+                      env["RELEASE"], env["AEROSPIKE_RELEASE_REPO"])]
+          if env["NEWEST"] != env["RELEASE"]:
+              legs.append(leg(f"RC {env['NEWEST']}", env["PYTHON_VERSION"],
+                              env["NEWEST"], env["AEROSPIKE_RELEASE_REPO"], canary=True))
+          legs.append(leg(f"Python {env['OLDEST_PYTHON']}", env["OLDEST_PYTHON"],
+                          env["AEROSPIKE_SERVER_TAG"], env["AEROSPIKE_SERVER_REPO"]))
+          print(json.dumps(legs))
+          PY
+          )
+          echo "matrix=$matrix" >> "$GITHUB_OUTPUT"
+
+  single-node:
+    name: Single node (${{ matrix.label }})
+    needs: [resolve-commit, resolve-servers]
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    # The RC leg reports its own failure below and must not fail the run.
+    continue-on-error: ${{ matrix.canary }}
+    permissions:
+      contents: read
+      id-token: write
+      issues: write
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(needs.resolve-servers.outputs.matrix) }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          ref: ${{ needs.resolve-commit.outputs.sha }}
+
+      - uses: ./.github/actions/install-sdk
+        with:
+          python-version: ${{ matrix.python }}
+          jf-project: ${{ vars.JFROG_PROJECT }}
+          oidc-provider-name: ${{ vars.OIDC_PROVIDER_NAME || 'gh-aerospike' }}
+          oidc-audience: ${{ vars.OIDC_AUDIENCE || 'aerospike' }}
+
+      - name: Start Aerospike server ${{ matrix.tag }}
+        id: aerospike
+        uses: aerospike/shared-workflows/.github/actions/setup-aerospike-server@e7e19785e3f372ee5bbfa8100f8453e55dd511e5 # server cert SAN includes aerospike-tls; client cert is v3
+        with:
+          server-tag: ${{ matrix.tag }}
+          server-container-repo: ${{ matrix.repo }}
+          config-file: .github/aerospike.conf
+          oidc-provider: ${{ vars.OIDC_PROVIDER_NAME || 'gh-aerospike' }}
+          oidc-audience: ${{ vars.OIDC_AUDIENCE || 'aerospike' }}
+
+      - name: Assert the server is up and enterprise
+        env:
+          EXPECTED_BUILD: ${{ matrix.build }}
+        run: python3 .github/assert-server.py
+
+      - name: Run unit tests
+        run: python -m pytest tests/unit -v --cov=aerospike_sdk --cov-report=term --cov-fail-under=65
+
+      - name: Run integration tests
+        env:
+          AEROSPIKE_HOST: 127.0.0.1:3000
+          AEROSPIKE_USE_SERVICES_ALTERNATE: "true"
+        run: |
+          set -euo pipefail
+          rm -f aerospike.env
+          python -m pytest tests/integration -v
+
+      - name: Server logs
+        if: failure()
+        run: |
+          IFS=',' read -ra names <<< "${{ steps.aerospike.outputs.container-names }}"
+          for name in "${names[@]}"; do
+            [ -z "$name" ] && continue
+            echo "=== ${name} (last 100 lines) ==="
+            docker logs --tail 100 "$name" || true
+          done
+
+      - name: Report the RC failure
+        if: failure() && matrix.canary && inputs.ref == 'stage'
+        uses: ./.github/actions/report-nightly-failure
+        with:
+          title: Nightly canary failing on stage
+          sha: ${{ needs.resolve-commit.outputs.sha }}
+          token: ${{ github.token }}
+
+  multi-node:
+    name: Multi-node (${{ matrix.mode }}, ${{ matrix.storage }})
+    needs: resolve-commit
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { mode: SC, storage: persistent }
+          - { mode: SC, storage: memory }
+          - { mode: AP, storage: persistent }
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          ref: ${{ needs.resolve-commit.outputs.sha }}
+
+      - uses: ./.github/actions/install-sdk
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+          jf-project: ${{ vars.JFROG_PROJECT }}
+          oidc-provider-name: ${{ vars.OIDC_PROVIDER_NAME || 'gh-aerospike' }}
+          oidc-audience: ${{ vars.OIDC_AUDIENCE || 'aerospike' }}
+
+      # Custom config names the key file, so the basename has to be stable.
+      # features-content would land under a random temp name.
+      - name: Write feature key
+        env:
+          FEATURES_CONTENT: ${{ secrets.AEROSPIKE_SERVER_FEATURES_CONF }}
+        run: |
+          set -euo pipefail
+          if [ -z "${FEATURES_CONTENT}" ]; then
+            echo "::error::AEROSPIKE_SERVER_FEATURES_CONF is not set"
+            exit 1
+          fi
+          printf '%s\n' "$FEATURES_CONTENT" > "${{ runner.temp }}/features.conf"
+
+      # Every leg starts from aerospike-sc.conf. Memory rewrites the device
+      # block and AP drops the strong-consistency line; SC persistent uses the
+      # file as written.
+      - name: Prepare server config
+        id: config
+        env:
+          MODE: ${{ matrix.mode }}
+          STORAGE: ${{ matrix.storage }}
+        run: |
+          set -euo pipefail
+          dest="${{ runner.temp }}/aerospike-sc.conf"
+          cp .github/aerospike-sc.conf "$dest"
+          python3 - "$dest" <<'PY'
+          import os, pathlib, sys
+          path = pathlib.Path(sys.argv[1])
+          text = path.read_text()
+
+          def swap(old, new):
+              global text
+              if old not in text:
+                  raise SystemExit(f"{old.strip()!r} not found in aerospike-sc.conf")
+              text = text.replace(old, new, 1)
+
+          if os.environ["STORAGE"] == "memory":
+              swap(
+                  "    storage-engine device {\n"
+                  "        file /opt/aerospike/data/test.dat\n"
+                  "        filesize 1G\n"
+                  "    }",
+                  "    storage-engine memory {\n"
+                  "        data-size 1G\n"
+                  "    }",
+              )
+          if os.environ["MODE"] == "AP":
+              swap("    strong-consistency true\n", "")
+          path.write_text(text)
+          PY
+          echo "path=$dest" >> "$GITHUB_OUTPUT"
+
+      - name: Start 3-node ${{ matrix.mode }} cluster
+        id: aerospike
+        uses: aerospike/shared-workflows/.github/actions/setup-aerospike-server@e7e19785e3f372ee5bbfa8100f8453e55dd511e5 # server cert SAN includes aerospike-tls; client cert is v3
+        with:
+          server-tag: ${{ env.AEROSPIKE_SERVER_TAG }}
+          server-container-repo: ${{ env.AEROSPIKE_SERVER_REPO }}
+          num-nodes: "3"
+          enable-strong-consistency: ${{ matrix.mode == 'SC' }}
+          features-file: ${{ runner.temp }}/features.conf
+          config-file: ${{ steps.config.outputs.path }}
+          container-name-prefix: aerospike-multi
+          startup-timeout: "90"
+          sc-stability-timeout-seconds: "60"
+          tools-tag: ${{ env.AEROSPIKE_TOOLS_TAG }}
+          oidc-provider: ${{ vars.OIDC_PROVIDER_NAME || 'gh-aerospike' }}
+          oidc-audience: ${{ vars.OIDC_AUDIENCE || 'aerospike' }}
+
+      - name: Assert the server is the one we asked for
+        env:
+          EXPECTED_BUILD: ${{ env.AEROSPIKE_SERVER_TAG }}
+        run: python3 .github/assert-server.py
+
+      # Namespace test is strong consistency, so transaction and durable-delete
+      # tests run instead of skipping. The gated commit tests need their own
+      # single-node cluster and run in the commit-status job. Security stays
+      # on the security job.
+      #
+      # services-alternate stays off. This config publishes no
+      # alternate-access-address, and with the flag on the client keeps only
+      # the seed. Partitions owned by the other two nodes then fail to route.
+      - name: Run integration tests and strong-consistency examples
+        if: matrix.mode == 'SC'
+        env:
+          AEROSPIKE_HOST: 127.0.0.1:3000
+          AEROSPIKE_HOST_SC: 127.0.0.1:3000
+          AEROSPIKE_USE_SERVICES_ALTERNATE: "false"
+          AEROSPIKE_NAMESPACE: test
+          AEROSPIKE_SC_NAMESPACE: test
+        run: |
+          set -euo pipefail
+          rm -f aerospike.env
+          python -m pytest tests/integration -v --junitxml="$RUNNER_TEMP/integration.xml"
+          python3 .github/assert-junit-executed.py "$RUNNER_TEMP/integration.xml" \
+            tests/integration/async/txn_test.py \
+            tests/integration/sync/txn_test.py \
+            tests/integration/async/durable_delete_sc_test.py \
+            tests/integration/sync/durable_delete_sc_test.py \
+            tests/integration/async/implicit_batch_txn_test.py \
+            tests/integration/sync/implicit_batch_txn_test.py
+
+          run_example() {
+            local file="$1"
+            local marker="$2"
+            local out status
+            set +e
+            out=$(python "$file" 2>&1)
+            status=$?
+            set -e
+            printf '%s\n' "$out"
+            if [ "$status" -ne 0 ]; then
+              echo "::error::$file exited $status"
+              exit "$status"
+            fi
+            if grep -q 'Skipped:' <<<"$out"; then
+              echo "::error::$file skipped; the strong-consistency cluster was not used"
+              exit 1
+            fi
+            if grep -q 'ERROR:' <<<"$out"; then
+              echo "::error::$file reported an info error"
+              exit 1
+            fi
+            if ! grep -q "$marker" <<<"$out"; then
+              echo "::error::$file did not report completion ($marker)"
+              exit 1
+            fi
+          }
+          run_example examples/transaction_example.py "after failed transaction (unchanged)"
+          run_example examples/roster_example.py "Roster initialization complete."
+
+      # Namespace test is AP here, so the suite takes the AP read and replica
+      # paths across three nodes. The SC suites skip, as they do in PR CI.
+      - name: Run integration tests
+        if: matrix.mode == 'AP'
+        env:
+          AEROSPIKE_HOST: 127.0.0.1:3000
+          AEROSPIKE_USE_SERVICES_ALTERNATE: "false"
+          AEROSPIKE_NAMESPACE: test
+        run: |
+          set -euo pipefail
+          rm -f aerospike.env
+          python -m pytest tests/integration -v
+
+      - name: Server logs
+        if: failure()
+        run: |
+          IFS=',' read -ra names <<< "${{ steps.aerospike.outputs.container-names }}"
+          for name in "${names[@]}"; do
+            [ -z "$name" ] && continue
+            echo "=== ${name} (last 100 lines) ==="
+            docker logs --tail 100 "$name" || true
+          done
+
+  commit-status:
+    name: Commit status
+    needs: resolve-commit
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          ref: ${{ needs.resolve-commit.outputs.sha }}
+
+      - uses: ./.github/actions/install-sdk
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+          jf-project: ${{ vars.JFROG_PROJECT }}
+          oidc-provider-name: ${{ vars.OIDC_PROVIDER_NAME || 'gh-aerospike' }}
+          oidc-audience: ${{ vars.OIDC_AUDIENCE || 'aerospike' }}
+
+      # No config-file: the action renders namespace test at replication-factor 1
+      # and stages its roster. The feature key is still required for SC.
+      - name: Start single-node strong-consistency cluster
+        id: aerospike
+        uses: aerospike/shared-workflows/.github/actions/setup-aerospike-server@e7e19785e3f372ee5bbfa8100f8453e55dd511e5 # server cert SAN includes aerospike-tls; client cert is v3
+        with:
+          server-tag: ${{ env.AEROSPIKE_SERVER_TAG }}
+          server-container-repo: ${{ env.AEROSPIKE_SERVER_REPO }}
+          num-nodes: "1"
+          enable-strong-consistency: "true"
+          features-content: ${{ secrets.AEROSPIKE_SERVER_FEATURES_CONF }}
+          container-name-prefix: aerospike-sc-single
+          startup-timeout: "60"
+          sc-stability-timeout-seconds: "30"
+          tools-tag: ${{ env.AEROSPIKE_TOOLS_TAG }}
+          oidc-provider: ${{ vars.OIDC_PROVIDER_NAME || 'gh-aerospike' }}
+          oidc-audience: ${{ vars.OIDC_AUDIENCE || 'aerospike' }}
+
+      - name: Assert the server is the one we asked for
+        env:
+          EXPECTED_BUILD: ${{ env.AEROSPIKE_SERVER_TAG }}
+        run: python3 .github/assert-server.py
+
+      # These tests skip unless AEROSPIKE_HOST_SC_SINGLE answers. One node
+      # owns every partition, which is what force_single_node() needs. The
+      # action stages the roster; roster.py is only the local helper for that.
+      - name: Run commit-status tests
+        env:
+          AEROSPIKE_HOST_SC_SINGLE: 127.0.0.1:3000
+          AEROSPIKE_SC_NAMESPACE: test
+        run: |
+          set -euo pipefail
+          rm -f aerospike.env
+          python -m pytest \
+            tests/integration/async/txn_commit_status_test.py \
+            tests/integration/sync/txn_commit_status_test.py \
+            -v --junitxml="$RUNNER_TEMP/commit-status.xml"
+          python3 .github/assert-junit-executed.py --forbid-skips \
+            "$RUNNER_TEMP/commit-status.xml" \
+            tests/integration/async/txn_commit_status_test.py \
+            tests/integration/sync/txn_commit_status_test.py
+
+      - name: Server logs
+        if: failure()
+        run: |
+          IFS=',' read -ra names <<< "${{ steps.aerospike.outputs.container-names }}"
+          for name in "${names[@]}"; do
+            [ -z "$name" ] && continue
+            echo "=== ${name} (last 100 lines) ==="
+            docker logs --tail 100 "$name" || true
+          done
+
+  security:
+    name: Security / auth
+    needs: resolve-commit
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          ref: ${{ needs.resolve-commit.outputs.sha }}
+
+      - uses: ./.github/actions/install-sdk
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+          jf-project: ${{ vars.JFROG_PROJECT }}
+          oidc-provider-name: ${{ vars.OIDC_PROVIDER_NAME || 'gh-aerospike' }}
+          oidc-audience: ${{ vars.OIDC_AUDIENCE || 'aerospike' }}
+
+      - name: Start security-enabled server
+        id: aerospike
+        uses: aerospike/shared-workflows/.github/actions/setup-aerospike-server@e7e19785e3f372ee5bbfa8100f8453e55dd511e5 # server cert SAN includes aerospike-tls; client cert is v3
+        with:
+          server-tag: ${{ env.AEROSPIKE_SERVER_TAG }}
+          server-container-repo: ${{ env.AEROSPIKE_SERVER_REPO }}
+          num-nodes: "1"
+          enable-security: "true"
+          config-file: .github/aerospike.conf
+          container-name-prefix: aerospike-sec
+          startup-timeout: "60"
+          tools-tag: ${{ env.AEROSPIKE_TOOLS_TAG }}
+          oidc-provider: ${{ vars.OIDC_PROVIDER_NAME || 'gh-aerospike' }}
+          oidc-audience: ${{ vars.OIDC_AUDIENCE || 'aerospike' }}
+
+      - name: Grant admin the roles the suite needs
+        uses: ./.github/actions/grant-admin-roles
+        with:
+          tools-image: ${{ env.AEROSPIKE_TOOLS_IMAGE }}
+
+      - name: Assert the server is the one we asked for
+        env:
+          EXPECTED_BUILD: ${{ env.AEROSPIKE_SERVER_TAG }}
+          SERVER_USER: admin
+          SERVER_PASSWORD: admin
+          TOOLS_IMAGE: ${{ env.AEROSPIKE_TOOLS_IMAGE }}
+        run: python3 .github/assert-server.py
+
+      # string_masking_test skips unless AEROSPIKE_HOST_SEC points at a
+      # security-enabled 8.2.0+ server. This job is that server.
+      - name: Run string masking tests
+        env:
+          AEROSPIKE_HOST_SEC: 127.0.0.1:3000
+          AEROSPIKE_USE_SERVICES_ALTERNATE: "true"
+          AEROSPIKE_AUTH_USER: admin
+          AEROSPIKE_AUTH_PASSWORD: admin
+        run: |
+          set -euo pipefail
+          rm -f aerospike.env
+          python -m pytest tests/integration/async/string_masking_test.py -v \
+            --junitxml="$RUNNER_TEMP/masking.xml"
+          python3 .github/assert-junit-executed.py --forbid-skips \
+            "$RUNNER_TEMP/masking.xml" \
+            tests/integration/async/string_masking_test.py
+
+      - name: Server logs
+        if: failure()
+        run: |
+          IFS=',' read -ra names <<< "${{ steps.aerospike.outputs.container-names }}"
+          for name in "${names[@]}"; do
+            [ -z "$name" ] && continue
+            echo "=== ${name} (last 100 lines) ==="
+            docker logs --tail 100 "$name" || true
+          done
+
+  tls-smoke:
+    name: TLS
+    needs: resolve-commit
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          ref: ${{ needs.resolve-commit.outputs.sha }}
+
+      - uses: ./.github/actions/install-sdk
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+          jf-project: ${{ vars.JFROG_PROJECT }}
+          oidc-provider-name: ${{ vars.OIDC_PROVIDER_NAME || 'gh-aerospike' }}
+          oidc-audience: ${{ vars.OIDC_AUDIENCE || 'aerospike' }}
+
+      # features-content would land under a random temp name. The config
+      # below names the key file, so the basename has to be stable.
+      - name: Write feature key
+        env:
+          FEATURES_CONTENT: ${{ secrets.AEROSPIKE_SERVER_FEATURES_CONF }}
+        run: |
+          set -euo pipefail
+          if [ -z "${FEATURES_CONTENT}" ]; then
+            echo "::error::AEROSPIKE_SERVER_FEATURES_CONF is not set"
+            exit 1
+          fi
+          printf '%s\n' "$FEATURES_CONTENT" > "${{ runner.temp }}/features.conf"
+
+      # Cleartext 3000, TLS 4333, tls-name aerospike-tls. Certs come from the
+      # action. alternate-access-address 127.0.0.1 is what login-only reads
+      # for the cleartext data port. Security is on so that login has a
+      # credential exchange to move off the TLS port.
+      - name: Start TLS server
+        id: aerospike
+        uses: aerospike/shared-workflows/.github/actions/setup-aerospike-server@e7e19785e3f372ee5bbfa8100f8453e55dd511e5 # server cert SAN includes aerospike-tls; client cert is v3
+        with:
+          server-tag: ${{ env.AEROSPIKE_SERVER_TAG }}
+          server-container-repo: ${{ env.AEROSPIKE_SERVER_REPO }}
+          num-nodes: "1"
+          enable-tls: "true"
+          enable-security: "true"
+          features-file: ${{ runner.temp }}/features.conf
+          config-file: .github/aerospike-tls.conf
+          container-name-prefix: aerospike-tls
+          startup-timeout: "60"
+          tools-tag: ${{ env.AEROSPIKE_TOOLS_TAG }}
+          oidc-provider: ${{ vars.OIDC_PROVIDER_NAME || 'gh-aerospike' }}
+          oidc-audience: ${{ vars.OIDC_AUDIENCE || 'aerospike' }}
+
+      - name: Grant admin the roles the suite needs
+        uses: ./.github/actions/grant-admin-roles
+        with:
+          tools-image: ${{ env.AEROSPIKE_TOOLS_IMAGE }}
+
+      - name: Assert the server is the one we asked for
+        env:
+          EXPECTED_BUILD: ${{ env.AEROSPIKE_SERVER_TAG }}
+          SERVER_USER: admin
+          SERVER_PASSWORD: admin
+          TOOLS_IMAGE: ${{ env.AEROSPIKE_TOOLS_IMAGE }}
+        run: python3 .github/assert-server.py
+
+      - name: Run TLS tests
+        env:
+          AEROSPIKE_TLS_HOST: 127.0.0.1:${{ steps.aerospike.outputs.tls-service-ports }}
+          AEROSPIKE_HOST_TLS: 127.0.0.1:${{ steps.aerospike.outputs.tls-service-ports }}
+          AEROSPIKE_HOST_TLS_LOGIN: 127.0.0.1:${{ steps.aerospike.outputs.tls-service-ports }}
+          AEROSPIKE_TLS_NAME: aerospike-tls
+          AEROSPIKE_TLS_CA_FILE: ${{ steps.aerospike.outputs.tls-cert-dir }}/ca.crt
+          AEROSPIKE_TLS_CLIENT_CERT_FILE: ${{ steps.aerospike.outputs.tls-cert-dir }}/client.crt
+          AEROSPIKE_TLS_CLIENT_KEY_FILE: ${{ steps.aerospike.outputs.tls-cert-dir }}/client.key
+          AEROSPIKE_USER: admin
+          AEROSPIKE_PASSWORD: admin
+        run: |
+          set -euo pipefail
+          rm -f aerospike.env
+          python -m pytest tests/integration/async/tls_test.py -v \
+            --junitxml="$RUNNER_TEMP/tls.xml"
+          python3 .github/assert-junit-executed.py --forbid-skips \
+            "$RUNNER_TEMP/tls.xml" \
+            tests/integration/async/tls_test.py
+
+      - name: Server logs
+        if: failure()
+        run: |
+          IFS=',' read -ra names <<< "${{ steps.aerospike.outputs.container-names }}"
+          for name in "${names[@]}"; do
+            [ -z "$name" ] && continue
+            echo "=== ${name} (last 100 lines) ==="
+            docker logs --tail 100 "$name" || true
+          done
+
+  l2-proxy:
+    name: L2 proxy
+    needs: resolve-commit
+    uses: ./.github/workflows/discovery-l2-proxy.yml
+    with:
+      commit: ${{ needs.resolve-commit.outputs.sha }}
+    secrets: inherit
+
+  # The RC leg's continue-on-error keeps it from failing single-node, so it
+  # never reaches this job; it reports under its own title.
+  report-failure:
+    name: Report failure
+    needs:
+      [resolve-commit, resolve-servers, single-node, multi-node, commit-status, security, tls-smoke, l2-proxy]
+    if: failure() && inputs.ref == 'stage'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      issues: write
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          ref: ${{ needs.resolve-commit.outputs.sha || inputs.ref }}
+
+      - uses: ./.github/actions/report-nightly-failure
+        with:
+          title: Nightly failing on stage
+          sha: ${{ needs.resolve-commit.outputs.sha }}
+          token: ${{ github.token }}
