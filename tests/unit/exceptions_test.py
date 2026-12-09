@@ -24,6 +24,7 @@ from aerospike_sdk.operations_shared import _SingleKeyWriteSegmentBase
 from aerospike_sdk.exceptions import (
     AddressTranslationError,
     AerospikeError,
+    AlternateAddressMissingError,
     AuthenticationError,
     AuthorizationError,
     BackoffError,
@@ -571,6 +572,7 @@ class TestSubsystemTypedMappings:
 
     def test_discovery_and_translation_are_connection_errors(self):
         expected = {
+            ResultCode.ALTERNATE_ADDRESS_MISSING: AlternateAddressMissingError,
             ResultCode.SEED_DISCOVERY_FAILED: SeedDiscoveryError,
             ResultCode.TRANSLATION_MISS: AddressTranslationError,
             ResultCode.TRANSLATION_COLLISION: AddressTranslationError,

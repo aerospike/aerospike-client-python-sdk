@@ -296,8 +296,8 @@ jobs:
       # on the security job.
       #
       # services-alternate stays off. This config publishes no
-      # alternate-access-address, and with the flag on the client keeps only
-      # the seed. Partitions owned by the other two nodes then fail to route.
+      # alternate-access-address, and with the flag on the connect fails: the
+      # seed's peers could not be reached.
       - name: Run integration tests and strong-consistency examples
         if: matrix.mode == 'SC'
         env:

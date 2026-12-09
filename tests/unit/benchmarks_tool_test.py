@@ -105,10 +105,9 @@ def test_services_alternate_agrees_across_bench_client_paths(
     """Both bench client shapes must resolve services-alternate identically.
 
     The single-client modes build a ``ClientPolicy`` directly while the
-    AsyncPool mode builds a ``ClusterDefinition``. When only the former honored
-    ``--no-services-alternate``, the pool discovered peers through absent
-    alternate addresses, fell back to one node, and ~2/3 of point reads failed
-    to route while every other mode looked healthy.
+    AsyncPool mode builds a ``ClusterDefinition``. If either ignored
+    ``--no-services-alternate``, that mode would fail to connect to a cluster
+    that publishes no alternate addresses while every other mode ran.
     """
 
     monkeypatch.setenv("AEROSPIKE_USE_SERVICES_ALTERNATE", "true")

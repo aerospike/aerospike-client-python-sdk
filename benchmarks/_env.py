@@ -139,9 +139,9 @@ def cluster_def_from_config(cfg: object):
 
     # Always set both directions explicitly. `ClusterDefinition` seeds this from
     # AEROSPIKE_USE_SERVICES_ALTERNATE, so only enabling it here would let the
-    # env var win over an explicit `--no-services-alternate` — which routes
-    # discovery through absent alternate addresses and strands the client on one
-    # node (~2/3 of point reads then fail to route).
+    # env var win over an explicit `--no-services-alternate`, which routes
+    # discovery through alternate addresses the cluster does not publish and
+    # fails the connect.
     env_alt = os.environ.get(
         "AEROSPIKE_USE_SERVICES_ALTERNATE", "").strip().lower() in ("true", "1", "yes")
     cli_alt = getattr(cfg, "services_alternate", None)

@@ -8,6 +8,9 @@ All Aerospike errors extend `AerospikeError`:
 AerospikeError
 ├── TimeoutError
 ├── ConnectionError
+│   ├── SeedDiscoveryError
+│   ├── AddressTranslationError
+│   └── AlternateAddressMissingError
 ├── SerializationError
 ├── SecurityError
 │   ├── AuthenticationError
@@ -49,6 +52,12 @@ covers `BinExistsError`, `BinNotFoundError`, `BinTypeError`, and
 `BinOpInvalidError`), or a leaf class for a specific outcome. The
 secondary-index base is named `SecondaryIndexError` rather than `IndexError` so
 it does not shadow Python's built-in `IndexError`.
+
+The three `ConnectionError` subclasses come from `connect()` when seed
+discovery, address translation, or alternate services leave no seed to
+connect through. The Errors section of
+[Seed Discovery and Address Translation](discovery.md) says when each is
+raised.
 
 `InvalidArgumentError` is raised when a check the client makes before sending
 an operation fails, such as a Top-K `k` outside 1 to 1000. It carries

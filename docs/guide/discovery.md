@@ -265,8 +265,9 @@ warning that the change takes effect when the client reconnects.
 |---|---|---|
 | `SeedDiscoveryError` | `SEED_DISCOVERY_FAILED` | the provider fails at connect, or returns no host, and no seed is left |
 | `AddressTranslationError` | `TRANSLATION_MISS`, `TRANSLATION_COLLISION` | a translation failure reaches the caller |
+| `AlternateAddressMissingError` | `ALTERNATE_ADDRESS_MISSING` | alternate services are on and a seed that has peers publishes no alternate address |
 
-Both are `ConnectionError` subclasses. A translation miss under `STRICT`, or
+All three are `ConnectionError` subclasses. A translation miss under `STRICT`, or
 two nodes translated to one address, skips the node and logs why, so for a
 peer these failures show in the log rather than as an exception. For a seed,
 `connect()` raises the miss when it leaves no seed to connect to.

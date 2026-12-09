@@ -247,6 +247,35 @@ class AddressTranslationError(ConnectionError):
     """
 
 
+class AlternateAddressMissingError(ConnectionError):
+    """Raised when a seed has no alternate address and alternate services are on.
+
+    With :meth:`~aerospike_sdk.ClusterDefinition.using_services_alternate`
+    enabled, a seed that publishes no ``alternate-access-address`` while its
+    standard peers list names other nodes is refused: those peers could not
+    be reached, and the client would start on what looks like a healthy
+    one-node cluster. ``connect()`` raises this error when that leaves no
+    seed to connect through. A seed with no peers still connects, and a peer
+    with no alternate address is skipped; both are logged.
+
+    Attributes:
+        result_code: ``ResultCode.ALTERNATE_ADDRESS_MISSING``.
+
+    Example::
+
+        try:
+            cluster = await (
+                ClusterDefinition("10.0.0.1", 3000).using_services_alternate().connect()
+            )
+        except AlternateAddressMissingError as exc:
+            log.error("cluster publishes no alternate addresses: %s", exc)
+
+    See Also:
+        :meth:`~aerospike_sdk.ClusterDefinition.using_services_alternate`:
+            Turns alternate services on or off.
+    """
+
+
 class InvalidNodeError(AerospikeError):
     """Raised when the chosen node is unknown, wrong role, or not usable.
 
@@ -771,6 +800,7 @@ _RC_TO_TYPE: dict[ResultCode, type[AerospikeError]] = {
     ResultCode.QUERY_TERMINATED: QueryTerminatedError,
     ResultCode.SERIALIZE_ERROR: SerializationError,
     ResultCode.GENERATION_ERROR: GenerationError,
+    ResultCode.ALTERNATE_ADDRESS_MISSING: AlternateAddressMissingError,
     ResultCode.SEED_DISCOVERY_FAILED: SeedDiscoveryError,
     ResultCode.TRANSLATION_MISS: AddressTranslationError,
     ResultCode.TRANSLATION_COLLISION: AddressTranslationError,

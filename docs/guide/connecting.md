@@ -129,9 +129,10 @@ async with cluster_def.connect() as cluster:
 
 `using_services_alternate()` makes peer discovery follow each node's
 `alternate-access-address` rather than its standard service address. Enable it
-only against a cluster that publishes those addresses: against one that does
-not, the peer list comes back empty, the client falls back to a single node,
-and every key outside that node's partitions fails to route.
+only against a cluster that publishes those addresses. Against one that does
+not, a seed whose peers list names other nodes is refused, and `connect()`
+raises `AlternateAddressMissingError` when that leaves no seed to connect
+through. A peer with no alternate address is skipped and logged.
 
 The setting **defaults to on** whenever `AEROSPIKE_USE_SERVICES_ALTERNATE` is
 truthy in the environment, so pass `False` explicitly to force it off
