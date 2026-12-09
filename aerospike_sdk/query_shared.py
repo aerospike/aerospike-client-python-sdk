@@ -116,7 +116,6 @@ from aerospike_sdk.aio.operations.cdt_read import (
 from aerospike_sdk.aio.operations.cdt_write import (
     CdtWriteBuilder,
     CdtWriteInvertableBuilder,
-    _DEFAULT_MAP_POLICY,
     _UNORDERED_LIST_POLICY,
     _resolve_list_policy,
     _resolve_map_policy,
@@ -3140,7 +3139,8 @@ class _BinWriteSteps(Generic[_W]):
 
         Args:
             items: Mapping or sequence of ``(key, value)`` pairs.
-            order: Map key order for the policy.
+            order: Key order for the map when this write creates it
+                (default ``KEY_ORDERED``). An existing map keeps its order.
             persist_index: Maintain a persistent index on the map.
             no_fail: Do not raise on write failures.
             partial: Allow partial success for bulk operations.
@@ -3170,7 +3170,8 @@ class _BinWriteSteps(Generic[_W]):
 
         Args:
             items: Mapping or sequence of ``(key, value)`` pairs.
-            order: Map key order for the policy.
+            order: Key order for the map when this write creates it
+                (default ``KEY_ORDERED``). An existing map keeps its order.
             persist_index: Maintain a persistent index on the map.
             no_fail: Do not raise on write failures.
             partial: Allow partial success for bulk operations.
@@ -3197,7 +3198,8 @@ class _BinWriteSteps(Generic[_W]):
 
         Args:
             items: Key-value pairs to update for existing keys only.
-            order: Map key order for the policy.
+            order: Key order for the map when this write creates it
+                (default ``KEY_ORDERED``). An existing map keeps its order.
             persist_index: Maintain a persistent index on the map.
             no_fail: Do not raise on write failures.
             partial: Allow partial success for bulk operations.
@@ -5175,8 +5177,10 @@ class _BinWriteSteps(Generic[_W]):
 
         Args:
             key: Map key to target.
-            create_type: If set, use a create-on-missing context for this key
-                with the given map key order.
+            create_type: Key order for the bin's map, if this path or write
+                has to create it. The ``map_*_items`` verbs also create the
+                map they write into at *key* with it. A write's own
+                ``order`` wins; unset, a created map is ``KEY_ORDERED``.
 
         Returns:
             :class:`CdtWriteBuilder` for writing the targeted element(s).
@@ -5193,7 +5197,8 @@ class _BinWriteSteps(Generic[_W]):
             MapReturnType, is_map=True,
             bin_name=b, to_ctx=to_ctx,
             set_to_factory=lambda v, mp: MapOperation.put(b, key, v, mp),
-            add_factory=lambda v: MapOperation.increment_value(b, key, v, _DEFAULT_MAP_POLICY),
+            add_factory=lambda v, mp: MapOperation.increment_value(b, key, v, mp),
+            map_order=create_type,
         )
 
     def on_map_rank(self, rank: int) -> CdtWriteBuilder[_W]:

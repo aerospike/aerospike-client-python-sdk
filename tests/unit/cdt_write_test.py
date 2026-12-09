@@ -727,6 +727,14 @@ class _MapPutCapture:
         self.policies.append(policy)
         return self
 
+    def increment_value(self, bin_name, key, value, policy):
+        self.policies.append(policy)
+        return self
+
+    def put_items(self, bin_name, pairs, policy):
+        self.policies.append(policy)
+        return self
+
     def set_context(self, ctx):
         return self
 
@@ -751,10 +759,12 @@ class TestSetToMapPolicyFlags:
         return capture.policies[0]
 
     @pytest.mark.parametrize("nested", [False, True], ids=["bin_level", "nested"])
-    def test_no_flags_uses_shared_default_policy(self, monkeypatch, nested):
+    def test_no_flags_uses_shared_key_ordered_policy(self, monkeypatch, nested):
         b, cap = self._build(monkeypatch, nested=nested)
         b.set_to("v")
-        assert self._sole_policy(cap) is cdt_write_module._DEFAULT_MAP_POLICY
+        p = self._sole_policy(cap)
+        assert p is cdt_write_module._DEFAULT_MAP_POLICY
+        assert p.order == MapOrder.KEY_ORDERED
 
     @pytest.mark.parametrize("nested", [False, True], ids=["bin_level", "nested"])
     def test_create_only(self, monkeypatch, nested):
@@ -805,6 +815,60 @@ class TestSetToMapPolicyFlags:
         with pytest.raises(ValueError, match="mutually exclusive"):
             b.set_to("v", create_only=True, update_only=True)
         assert cap.policies == []
+
+
+class TestMapCreateOrder:
+    """The order a map write would create a map with: ``order`` >
+    ``on_map_key(create_type=...)`` > ``KEY_ORDERED``."""
+
+    def _builder(self, monkeypatch, *, nested, create_type=None):
+        capture = _MapPutCapture()
+        monkeypatch.setattr(query_shared_module, "MapOperation", capture)
+        monkeypatch.setattr(cdt_write_module, "MapOperation", capture)
+        qb = _make_qb()
+        qb._single_key = _make_key()
+        builder = WriteBinBuilder(WriteSegmentBuilder(qb), "m")
+        if nested:
+            builder = builder.on_map_key("outer")
+        return builder.on_map_key("k", create_type=create_type), capture
+
+    @pytest.mark.parametrize("nested", [False, True], ids=["bin_level", "nested"])
+    def test_set_to_takes_create_type(self, monkeypatch, nested):
+        b, cap = self._builder(monkeypatch, nested=nested, create_type=MapOrder.UNORDERED)
+        b.set_to("v")
+        assert cap.policies[0].order == MapOrder.UNORDERED
+
+    def test_set_to_order_beats_create_type(self, monkeypatch):
+        b, cap = self._builder(monkeypatch, nested=False, create_type=MapOrder.UNORDERED)
+        b.set_to("v", order=MapOrder.KEY_VALUE_ORDERED)
+        assert cap.policies[0].order == MapOrder.KEY_VALUE_ORDERED
+
+    @pytest.mark.parametrize("nested", [False, True], ids=["bin_level", "nested"])
+    def test_add_defaults_to_key_ordered(self, monkeypatch, nested):
+        b, cap = self._builder(monkeypatch, nested=nested)
+        b.add(1)
+        assert cap.policies[0] is cdt_write_module._DEFAULT_MAP_POLICY
+
+    def test_add_takes_create_type(self, monkeypatch):
+        b, cap = self._builder(monkeypatch, nested=False, create_type=MapOrder.UNORDERED)
+        b.add(1)
+        assert cap.policies[0].order == MapOrder.UNORDERED
+
+    @pytest.mark.parametrize("verb", ["map_upsert_items", "map_insert_items", "map_update_items"])
+    def test_bulk_verbs_default_to_key_ordered(self, monkeypatch, verb):
+        b, cap = self._builder(monkeypatch, nested=False)
+        getattr(b._parent.bin("m"), verb)({"a": 1})
+        getattr(b, verb)({"a": 1})
+        assert [p.order for p in cap.policies] == [MapOrder.KEY_ORDERED] * 2
+
+    @pytest.mark.parametrize("verb", ["map_upsert_items", "map_insert_items", "map_update_items"])
+    def test_bulk_verbs_take_create_type(self, monkeypatch, verb):
+        b, cap = self._builder(monkeypatch, nested=False, create_type=MapOrder.UNORDERED)
+        getattr(b, verb)({"a": 1})
+        getattr(b, verb)({"a": 1}, order=MapOrder.KEY_VALUE_ORDERED)
+        assert [p.order for p in cap.policies] == [
+            MapOrder.UNORDERED, MapOrder.KEY_VALUE_ORDERED,
+        ]
 
 
 # ===================================================================

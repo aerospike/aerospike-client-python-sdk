@@ -93,7 +93,7 @@ def _assert_list_get_relative_batch(raw_bin):
 async def cluster(aerospike_host, make_cluster_definition, sc_aware_delete):
     async with make_cluster_definition(aerospike_host).connect() as c:
         session = c.create_session()
-        for key_id in range(1, 130):
+        for key_id in range(1, 137):
             await sc_aware_delete(session, DS.id(key_id))
         yield c
 
@@ -1631,3 +1631,102 @@ class TestAddOperationWithMapOperation:
 
         result = await (await session.query(k).execute()).first_or_raise()
         assert result.record.bins["scores"] == {"art": 81, "math": 97}
+
+
+class TestMapCreateOrder:
+    """A map write that has to create its map makes it ``KEY_ORDERED`` unless told otherwise."""
+
+    async def _map_bin(self, session, k):
+        result = await (await session.query(k).execute()).first_or_raise()
+        return result.record.bins["m"]
+
+    async def test_set_to_creates_key_ordered_map(self, cluster):
+        session = cluster.create_session()
+        k = DS.id(130)
+        await (
+            session.upsert(k)
+            .bin("m").on_map_key("c").set_to(3)
+            .bin("m").on_map_key("a").set_to(1)
+            .bin("m").on_map_key("b").set_to(2)
+            .execute()
+        )
+
+        m = await self._map_bin(session, k)
+        assert isinstance(m, SortedMap)
+        assert list(m) == ["a", "b", "c"]
+
+    async def test_add_creates_key_ordered_map(self, cluster):
+        session = cluster.create_session()
+        k = DS.id(131)
+        await session.upsert(k).bin("m").on_map_key("views").add(1).execute()
+
+        m = await self._map_bin(session, k)
+        assert isinstance(m, SortedMap)
+        assert m == {"views": 1}
+
+    async def test_map_upsert_items_creates_key_ordered_map(self, cluster):
+        session = cluster.create_session()
+        k = DS.id(132)
+        await session.upsert(k).bin("m").map_upsert_items({"c": 3, "a": 1}).execute()
+
+        m = await self._map_bin(session, k)
+        assert isinstance(m, SortedMap)
+        assert list(m) == ["a", "c"]
+
+    async def test_explicit_unordered_survives_a_default_write(self, cluster):
+        session = cluster.create_session()
+        k = DS.id(133)
+        await (
+            session.upsert(k)
+            .bin("m").on_map_key("c").set_to(3, order=MapOrder.UNORDERED)
+            .execute()
+        )
+        await session.update(k).bin("m").on_map_key("a").set_to(1).execute()
+
+        m = await self._map_bin(session, k)
+        assert not isinstance(m, SortedMap)
+        assert m == {"a": 1, "c": 3}
+
+    async def test_create_type_orders_the_created_map(self, cluster):
+        session = cluster.create_session()
+        k = DS.id(134)
+        await (
+            session.upsert(k)
+            .bin("m").on_map_key("c", create_type=MapOrder.UNORDERED).set_to(3)
+            .bin("m").on_map_key("a").set_to(1)
+            .execute()
+        )
+
+        m = await self._map_bin(session, k)
+        assert not isinstance(m, SortedMap)
+        assert m == {"a": 1, "c": 3}
+
+    async def test_create_type_orders_the_holding_map_on_a_nested_path(self, cluster):
+        session = cluster.create_session()
+        k = DS.id(135)
+        await (
+            session.upsert(k)
+            .bin("m").on_map_key("a", create_type=MapOrder.UNORDERED)
+            .on_map_key("b").set_to(1)
+            .execute()
+        )
+
+        m = await self._map_bin(session, k)
+        assert not isinstance(m, SortedMap)
+        assert isinstance(m["a"], SortedMap)
+        assert m == {"a": {"b": 1}}
+
+    async def test_bulk_verb_gives_create_type_to_the_map_it_writes(self, cluster):
+        session = cluster.create_session()
+        k = DS.id(136)
+        await (
+            session.upsert(k)
+            .bin("m").on_map_key("k", create_type=MapOrder.UNORDERED)
+            .map_upsert_items({"y": 1, "x": 2})
+            .execute()
+        )
+
+        m = await self._map_bin(session, k)
+        assert not isinstance(m, SortedMap)
+        assert not isinstance(m["k"], SortedMap)
+        assert m == {"k": {"x": 2, "y": 1}}
