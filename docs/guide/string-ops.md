@@ -267,10 +267,11 @@ Modify operations accept a ``flags`` keyword argument carrying a
   bin raises ``BIN_EXISTS_ERROR``. Valid only on the additive ops
   (``str_insert``, ``str_overwrite``, ``str_concat``, ``str_append``,
   ``str_prepend``, ``str_pad_start``, ``str_pad_end``, ``str_repeat``)
-  and never with a CTX path — either misuse is a ``PARAMETER_ERROR``.
+  and never with a CTX path — either misuse raises ``ValueError`` when
+  the op is built.
 - ``UPDATE_ONLY`` — apply only to an existing bin; on a missing bin the
   op is a silent no-op instead of creating it. Valid on all modify ops.
-  Mutually exclusive with ``CREATE_ONLY`` (``PARAMETER_ERROR``).
+  Mutually exclusive with ``CREATE_ONLY`` (``ValueError``).
 - ``NO_FAIL`` — suppress in-op execution failures, such as the
   ``BIN_EXISTS_ERROR`` from ``CREATE_ONLY`` on a live bin: the op becomes
   a no-op and the bin keeps its current value.
@@ -289,8 +290,8 @@ await (session.upsert(key)
 A **missing bin is never an error** for string ops, with or without
 flags: the additive ops create it from an empty string, and every other
 modify is a silent no-op. ``NO_FAIL`` also does **not** suppress
-``BIN_TYPE_ERROR`` (wrong-type bin), invalid-UTF-8 errors, or the
-``PARAMETER_ERROR`` cases above — those still raise.
+``BIN_TYPE_ERROR`` (wrong-type bin) or invalid-UTF-8 errors — those still
+raise. The flag misuses above never reach the server.
 
 ## Type Conversion: ``read_as_string``
 

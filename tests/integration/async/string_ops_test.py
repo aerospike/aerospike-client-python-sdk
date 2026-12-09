@@ -376,23 +376,15 @@ async def test_str_create_only_and_update_only_flags(cluster):
     rs = await sess.query(k).execute()
     assert "absent" not in (await rs.first_or_raise()).record_or_raise().bins
 
-    # The two flags together are rejected by the server. The default session
-    # does not ask for the server's reason, so the error says how to get it.
-    with pytest.raises(AerospikeError) as exc_info:
-        await (sess.upsert(k)
-            .bin("s").str_insert(
-                0, "x", flags=StringWriteFlags.CREATE_ONLY | StringWriteFlags.UPDATE_ONLY)
-            .execute())
-    err = exc_info.value
-    assert err.result_code == ResultCode.PARAMETER_ERROR
-    assert err.sub_code is None and err.server_message is None
-    assert "error_detail_verbosity" in err.hint
+    with pytest.raises(ValueError, match="mutually exclusive"):
+        sess.upsert(k).bin("s").str_insert(
+            0, "x", flags=StringWriteFlags.CREATE_ONLY | StringWriteFlags.UPDATE_ONLY)
 
 
 async def test_str_update_only_gates_on_bin_presence(cluster):
     """``UPDATE_ONLY`` applies to a live bin, on both create-capable and
-    transform-only ops; ``CREATE_ONLY`` on a transform-only op is a
-    ``PARAMETER_ERROR`` because that op can never create."""
+    transform-only ops; ``CREATE_ONLY`` on a transform-only op raises
+    ``ValueError`` because that op can never create."""
     sess = cluster.create_session()
     k = _TEST_DS.id("strop_update_only")
     await sess.delete(k).execute()
@@ -405,19 +397,14 @@ async def test_str_update_only_gates_on_bin_presence(cluster):
     rs = await sess.query(k).bin("s").get().execute()
     assert (await rs.first_or_raise()).record_or_raise().bins["s"] == "HELLO WORLD"
 
-    with pytest.raises(AerospikeError) as exc_info:
-        await (sess.upsert(k)
-            .bin("s").str_lower(flags=StringWriteFlags.CREATE_ONLY)
-            .execute())
-    assert exc_info.value.result_code == ResultCode.PARAMETER_ERROR
-    rs = await sess.query(k).bin("s").get().execute()
-    assert (await rs.first_or_raise()).record_or_raise().bins["s"] == "HELLO WORLD"
+    with pytest.raises(ValueError, match="cannot create a bin"):
+        sess.upsert(k).bin("s").str_lower(flags=StringWriteFlags.CREATE_ONLY)
 
 
 async def test_str_regex_replace_write_flags(cluster):
     """``str_regex_replace`` carries write flags separately from the regex flags:
     ``UPDATE_ONLY`` skips a missing bin and applies to a live one, on the flat
-    and the navigated builder alike; ``CREATE_ONLY`` is a ``PARAMETER_ERROR``."""
+    and the navigated builder alike; ``CREATE_ONLY`` raises ``ValueError``."""
     sess = cluster.create_session()
     k = _TEST_DS.id("strop_regex_wflags")
     await sess.delete(k).execute()
@@ -441,44 +428,28 @@ async def test_str_regex_replace_write_flags(cluster):
     assert bins["s"] == "aX bX cX"
     assert bins["lst"] == ["aX bX", "c3"]
 
-    with pytest.raises(AerospikeError) as exc_info:
-        await (sess.upsert(k)
-            .bin("s").str_regex_replace("X", "1", write_flags=StringWriteFlags.CREATE_ONLY)
-            .execute())
-    assert exc_info.value.result_code == ResultCode.PARAMETER_ERROR
+    with pytest.raises(ValueError, match="cannot create a bin"):
+        sess.upsert(k).bin("s").str_regex_replace(
+            "X", "1", write_flags=StringWriteFlags.CREATE_ONLY)
 
 
 async def test_str_create_only_rejected_with_ctx(cluster):
-    """``CREATE_ONLY`` never combines with a CTX path — server ``PARAMETER_ERROR``
-    whether or not ``NO_FAIL`` is set, on both the fluent and low-level paths."""
+    """``CREATE_ONLY`` never combines with a CTX path — ``ValueError`` whether
+    or not ``NO_FAIL`` is set, on both the fluent and low-level paths."""
     sess = cluster.create_session()
     k = _TEST_DS.id("strop_write_flags_ctx")
-    await sess.upsert(k).bin("lst").set_to(["alpha", "beta"]).execute()
 
-    with pytest.raises(AerospikeError) as exc_info:
-        await (sess.upsert(k)
-            .bin("lst").on_list_index(1).str_append("!", flags=StringWriteFlags.CREATE_ONLY)
-            .execute())
-    assert exc_info.value.result_code == ResultCode.PARAMETER_ERROR
+    with pytest.raises(ValueError, match="CTX path"):
+        sess.upsert(k).bin("lst").on_list_index(1).str_append(
+            "!", flags=StringWriteFlags.CREATE_ONLY)
 
-    with pytest.raises(AerospikeError) as exc_info:
-        await (sess.upsert(k)
-            .bin("lst").on_list_index(1).str_append(
-                "!", flags=StringWriteFlags.CREATE_ONLY | StringWriteFlags.NO_FAIL)
-            .execute())
-    assert exc_info.value.result_code == ResultCode.PARAMETER_ERROR
+    with pytest.raises(ValueError, match="CTX path"):
+        sess.upsert(k).bin("lst").on_list_index(1).str_append(
+            "!", flags=StringWriteFlags.CREATE_ONLY | StringWriteFlags.NO_FAIL)
 
-    with pytest.raises(AerospikeError) as exc_info:
-        await (sess.upsert(k)
-            .add_operation(StringOperation.insert(
-                "lst", 0, "x",
-                flags=int(StringWriteFlags.CREATE_ONLY),
-                ctx=[CTX.list_index(1)]))
-            .execute())
-    assert exc_info.value.result_code == ResultCode.PARAMETER_ERROR
-
-    rs = await sess.query(k).bin("lst").get().execute()
-    assert (await rs.first_or_raise()).record_or_raise().bins["lst"] == ["alpha", "beta"]
+    with pytest.raises(ValueError, match="CTX path"):
+        StringOperation.insert(
+            "lst", 0, "x", flags=StringWriteFlags.CREATE_ONLY, ctx=[CTX.list_index(1)])
 
 
 async def test_str_no_fail_decides_outcome_on_unreachable_ctx_path(cluster):
