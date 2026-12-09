@@ -343,8 +343,7 @@ Connection settings come from the environment. `benchmarks/_env.py` loads
 win and there is no file to edit. Set `AEROSPIKE_USE_SERVICES_ALTERNATE`
 explicitly rather than inheriting it: the example file ships `true` for
 container setups, and using alternate access addresses against a cluster that
-doesn't publish them strands the client on a single node, where most reads then
-fail to route.
+doesn't publish them fails the connect with `AlternateAddressMissingError`.
 
 Take the tools from the same branch the build came from. `--depth 1` otherwise
 clones the default branch (`main`), and dev builds are published from `stage`, so

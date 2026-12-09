@@ -156,6 +156,25 @@ async def test_exception_exit_aborts(
     assert tx_session.active is False
 
 
+async def test_failed_abort_on_exit_keeps_the_block_exception(
+    tx_session: TransactionalSession,
+    sdk_client: _FakeSdkClient,
+) -> None:
+    class _BoomError(RuntimeError):
+        pass
+
+    async def _refuse(txn, *, roll_policy=None):
+        raise RuntimeError("abort refused")
+
+    sdk_client._async_client.abort = _refuse
+    with pytest.raises(_BoomError) as excinfo:
+        async with tx_session:
+            raise _BoomError("oops")
+    # The caller's except clause still matches; the abort failure is a note.
+    assert any("abort refused" in note for note in excinfo.value.__notes__)
+    assert tx_session.active is False
+
+
 async def test_explicit_commit_returns_status(
     tx_session: TransactionalSession,
     sdk_client: _FakeSdkClient,

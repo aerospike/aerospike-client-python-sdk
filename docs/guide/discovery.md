@@ -39,7 +39,8 @@ per `merge_policy`:
 Create the definition with `hosts=[]` to rely on the provider alone. A refresh
 that fails or returns nothing keeps the previous seeds, so a discovery outage
 never empties a running client's seed list. When the provider fails at
-connect and no seed is left to try, `connect()` raises `SeedDiscoveryError`.
+connect, or returns no host, and no seed is left to try, `connect()` raises
+`SeedDiscoveryError`.
 
 ### Providers
 
@@ -113,7 +114,8 @@ The `execution_mode` argument chooses where the periodic refreshes run:
   must finish within `tend_refresh_deadline`, so that it cannot hold up the
   tend.
 
-A built-in provider's own `timeout` (2 s by default) may not exceed the limit
+A built-in provider's own `timeout` (2 s by default for DNS, 5 s for AWS tags,
+for the first refresh as for every later one) may not exceed the limit
 of the mode it runs in, or `connect()` fails. In tend mode, lower it to fit
 the deadline:
 
@@ -164,8 +166,11 @@ cluster_def = ClusterDefinition("lb.example.com", 30001).with_address_translatio
 
 A translator replaces `ip_map()`. `on_miss` decides what happens to an
 address the translator has no mapping for: `PASS_THROUGH` (the default)
-connects to it as advertised, `STRICT` skips that node. Calling
-`with_address_translation(on_miss=...)` without a translator keeps `ip_map()`.
+connects to it as advertised, `STRICT` skips that node. A seed is held to the
+same rule: under `STRICT` the translator needs a mapping for each seed's own
+advertised address, or `connect()` raises `AddressTranslationError` when no
+seed is left. Calling `with_address_translation(on_miss=...)` without a
+translator keeps `ip_map()`.
 
 ## DNS lookups
 
@@ -235,7 +240,6 @@ The AWS provider takes an `aws` block instead of `dns`:
         address_field: private_ip  # private_ip, public_ip, private_dns or public_dns
         port: 3000
         timeout_ms: 80
-        init_timeout_ms: 10000
 ```
 
 The file layers over the code per field, like every other `system:` setting:
@@ -259,9 +263,11 @@ warning that the change takes effect when the client reconnects.
 
 | Exception | Result code | Raised when |
 |---|---|---|
-| `SeedDiscoveryError` | `SEED_DISCOVERY_FAILED` | the provider fails at connect and no seed is left |
+| `SeedDiscoveryError` | `SEED_DISCOVERY_FAILED` | the provider fails at connect, or returns no host, and no seed is left |
 | `AddressTranslationError` | `TRANSLATION_MISS`, `TRANSLATION_COLLISION` | a translation failure reaches the caller |
+| `AlternateAddressMissingError` | `ALTERNATE_ADDRESS_MISSING` | alternate services are on and a seed that has peers publishes no alternate address |
 
-Both are `ConnectionError` subclasses. A translation miss under `STRICT`, or
-two nodes translated to one address, skips the node and logs why, so these
-failures usually show in the log rather than as an exception.
+All three are `ConnectionError` subclasses. A translation miss under `STRICT`, or
+two nodes translated to one address, skips the node and logs why, so for a
+peer these failures show in the log rather than as an exception. For a seed,
+`connect()` raises the miss when it leaves no seed to connect to.

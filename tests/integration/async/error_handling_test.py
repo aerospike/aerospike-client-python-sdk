@@ -35,6 +35,7 @@ from aerospike_sdk.error_strategy import ErrorStrategy
 from aerospike_sdk.exceptions import (
     AerospikeError,
     GenerationError,
+    InvalidArgumentError,
     InvalidNamespaceError,
     RecordNotFoundError,
     RecordTooBigError,
@@ -1018,7 +1019,7 @@ class TestTtlExpiry:
         await _cleanup(session, k)
 
 class TestBinNameTooLongDiagnostic:
-    """The server rejects an over-long bin name without naming the bin."""
+    """An over-long bin name is refused without naming the bin."""
 
     async def test_names_the_offending_bin(self, session, ds):
         with pytest.raises(AerospikeError) as excinfo:
@@ -1027,7 +1028,10 @@ class TestBinNameTooLongDiagnostic:
             ).execute()
 
         err = excinfo.value
-        assert err.result_code == ResultCode.BIN_NAME_TOO_LONG
+        # The name is caught before sending, so the server's own bin-name
+        # code never arrives.
+        assert isinstance(err, InvalidArgumentError)
+        assert err.result_code == ResultCode.PARAMETER_ERROR
         # The whole point: the caller learns which bin, not just that one is bad.
         assert repr("b" * 20) in err.hint
         assert "'ok'" not in err.hint

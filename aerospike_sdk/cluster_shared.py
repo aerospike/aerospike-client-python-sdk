@@ -534,10 +534,12 @@ class ClusterDefinitionBase:
         When enabled, the client discovers peers through each node's
         ``alternate-access-address`` instead of its standard service address —
         useful in certain network configurations or service-mesh setups. Only
-        enable it against a cluster that actually publishes those addresses:
-        against one that does not, peer discovery comes back empty and the
-        client falls back to a single node, so every key outside that node's
-        partitions fails to route.
+        enable it against a cluster that actually publishes those addresses.
+        Against one that does not, a seed with no alternate address whose
+        peers list names other nodes is refused, and ``connect()`` raises
+        :class:`~aerospike_sdk.exceptions.AlternateAddressMissingError` when
+        that leaves no seed to connect through. A peer without one is skipped
+        and logged.
 
         Passing ``enabled=False`` is the only way to turn the setting back off
         once it defaults on, which it does whenever

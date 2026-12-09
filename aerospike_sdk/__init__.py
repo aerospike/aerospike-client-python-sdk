@@ -100,6 +100,7 @@ from aerospike_sdk.dataset import DataSet
 from aerospike_sdk.exceptions import (
     AerospikeError,
     AddressTranslationError,
+    AlternateAddressMissingError,
     AuthenticationError,
     AuthorizationError,
     BackoffError,
@@ -159,6 +160,7 @@ except Exception:
 __all__ = [
     "AerospikeError",
     "AddressTranslationError",
+    "AlternateAddressMissingError",
     "AsyncPool",
     "AuthenticationError",
     "AuthMode",

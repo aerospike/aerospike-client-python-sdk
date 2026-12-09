@@ -448,7 +448,6 @@ def provider_row(
         block["servers"] = [f"127.0.0.1:{server.dns}"]
     else:
         block["endpoint"] = f"http://127.0.0.1:{server.http}"
-        block.setdefault("init_timeout_ms", block["timeout_ms"])
         monkeypatch.setenv("AWS_ACCESS_KEY_ID", FIXTURE_ACCESS_KEY_ID)
         monkeypatch.setenv("AWS_SECRET_ACCESS_KEY", FIXTURE_SECRET)
         monkeypatch.delenv("AWS_SESSION_TOKEN", raising=False)

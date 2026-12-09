@@ -23,6 +23,7 @@ import pytest
 from aerospike_sdk import (
     Behavior,
     ClusterDefinition,
+    ConnectionError,
     DataSet,
     Host,
 )
@@ -49,6 +50,14 @@ TLS_CERT = os.environ.get("AEROSPIKE_TLS_CLIENT_CERT_FILE")
 TLS_KEY = os.environ.get("AEROSPIKE_TLS_CLIENT_KEY_FILE")
 TLS_USER = os.environ.get("AEROSPIKE_USER", "admin")
 TLS_PASS = os.environ.get("AEROSPIKE_PASSWORD", "admin")
+# The versions the TLS server's ``protocols`` setting allows, comma-separated.
+# Unset, the tests that depend on what the server refuses are skipped.
+TLS_SERVER_PROTOCOLS = [
+    name.strip()
+    for name in os.environ.get("AEROSPIKE_TLS_SERVER_PROTOCOLS", "").split(",")
+    if name.strip()
+]
+TLS_VERSIONS = ("TLSv1.2", "TLSv1.3")
 
 USERS = DataSet.of("test", "tls_smoke")
 
@@ -256,8 +265,9 @@ class TestTlsTransportOptions:
     being rejected. They cannot prove a *valid* restriction still negotiates: a
     config that pins a version builds fine and only fails at the handshake.
     So these cover the direction the unit tests cannot: a supported
-    restriction still completes a round trip over a real connection. The
-    refusal direction needs no server and lives with the unit tests.
+    restriction still completes a round trip over a real connection, and a
+    version the server refuses fails the connect. Refusing an invalid name
+    needs no server and lives with the unit tests.
     """
 
     @pytest.fixture
@@ -317,6 +327,26 @@ class TestTlsTransportOptions:
                 "ciphers": ["TLS_ECDHE_RSA_WITH_AES_256_GCM_SHA384"],
             },
             "tls_both",
+        )
+
+    async def test_a_version_the_server_refuses_fails_the_connect(self, host_port):
+        """A restriction that was dropped on the way down would connect here."""
+        refused = [v for v in TLS_VERSIONS if v not in TLS_SERVER_PROTOCOLS]
+        if not TLS_SERVER_PROTOCOLS or not refused:
+            pytest.skip(
+                "AEROSPIKE_TLS_SERVER_PROTOCOLS is unset, or the server allows "
+                "every version the client offers"
+            )
+        with pytest.raises(ConnectionError, match=r"(?i)protocol ?version|incompatible"):
+            cluster = await self._definition(
+                host_port, {"protocols": refused},
+            ).connect()
+            await cluster.close()
+
+    async def test_both_versions_connect_to_whichever_the_server_allows(self, host_port):
+        """Naming both leaves the choice to the server, as the default does."""
+        await self._round_trip(
+            host_port, {"protocols": list(TLS_VERSIONS)}, "tls_either",
         )
 
 

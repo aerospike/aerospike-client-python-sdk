@@ -129,9 +129,10 @@ async with cluster_def.connect() as cluster:
 
 `using_services_alternate()` makes peer discovery follow each node's
 `alternate-access-address` rather than its standard service address. Enable it
-only against a cluster that publishes those addresses: against one that does
-not, the peer list comes back empty, the client falls back to a single node,
-and every key outside that node's partitions fails to route.
+only against a cluster that publishes those addresses. Against one that does
+not, a seed whose peers list names other nodes is refused, and `connect()`
+raises `AlternateAddressMissingError` when that leaves no seed to connect
+through. A peer with no alternate address is skipped and logged.
 
 The setting **defaults to on** whenever `AEROSPIKE_USE_SERVICES_ALTERNATE` is
 truthy in the environment, so pass `False` explicitly to force it off
@@ -198,11 +199,27 @@ validation. It is applied to every host that has no `tls_name` of its own.
 Each `with_tls_config()` call replaces any earlier TLS settings.
 :::
 
+The client offers TLS 1.3 and TLS 1.2, and each connection uses the newest
+version the server allows: TLS 1.3 where the server's `protocols` setting
+includes `TLSv1.3`, and TLS 1.2 everywhere else. The client never offers TLS
+1.0 or 1.1, which are deprecated on the server and removed in Database 9.0.0.
+
 To restrict the handshake, pass `protocols=["TLSv1.3"]` or a list of
 cipher-suite names in `ciphers=`. An empty list raises `ValueError` right away;
 omit the argument to allow the defaults. At connect, an unknown name or a
 combination that leaves no usable suite (TLS 1.2 with only TLS 1.3 suites, for
-example) raises `ValueError`.
+example) raises `ValueError`. A client limited to a version the server does
+not allow fails to connect with `ConnectionError`.
+
+Under TLS 1.3 a server checks the client's certificate after the client's side
+of the handshake is over, and reports a certificate it refuses (one on its
+`cert-blacklist`, say) on the first read of the connection. When the client
+presents a certificate over TLS 1.3 and does not log in, it therefore confirms
+each new connection with one info request before a command uses it. A refused
+certificate fails the connection, as it does under TLS 1.2, and no write is
+reported in doubt for it. Commands go on over the connections the client
+already has and wait for one when none is free. The cost is one round trip
+when a connection is opened; commands on pooled connections pay nothing.
 
 For certificate (PKI) authentication, pass `client_cert_file` and
 `client_key_file` here and call `with_certificate_credentials()`; connect

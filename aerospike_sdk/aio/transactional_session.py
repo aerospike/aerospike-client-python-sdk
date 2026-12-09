@@ -50,9 +50,12 @@ class TransactionalSession(TransactionalSessionBase, Session):
     touches a policy.
 
     On clean exit the transaction is committed; if an exception propagates
-    out of the block the transaction is aborted. Explicit :meth:`commit` and
-    :meth:`abort` are also available for manual control. Either finalizes
-    the session: a later operation on it raises
+    out of the block the transaction is aborted. That exception always
+    propagates unchanged: if the abort itself fails, its error is attached as
+    a note, the session is still finalized, and the records the transaction
+    touched stay locked until it times out on the server. Explicit
+    :meth:`commit` and :meth:`abort` are also available for manual control.
+    Either finalizes the session: a later operation on it raises
     :class:`~aerospike_sdk.exceptions.TransactionError` with
     ``ResultCode.TXN_ALREADY_COMMITTED`` or ``ResultCode.TXN_ALREADY_ABORTED``
     instead of running outside the transaction.
@@ -319,7 +322,12 @@ class TransactionalSession(TransactionalSessionBase, Session):
             if exc_type is None:
                 await self.commit()
             elif not self._commit_is_retryable():
-                await self.abort()
+                try:
+                    await self.abort()
+                except Exception as abort_exc:
+                    # The block's own exception is the one the caller is
+                    # handling; a failed abort rides on it as a note.
+                    exc_val.add_note(f"Transaction abort also failed: {abort_exc}")
             # An in-doubt commit already failed inside the block. Abort is
             # refused from here, and raising that refusal would replace the
             # error the caller is already handling, so leave it to propagate.

@@ -41,6 +41,7 @@ from aerospike_sdk.query_shared import (
 from aerospike_sdk.sync.operations.query_dispatch import _BlockingQueryDispatch
 from aerospike_sdk.exceptions import _convert_pnc_exception
 from aerospike_sdk.operations_shared import (
+    _BIN_NAME_REJECTION_CODES,
     _OP_TYPE_TO_REA,
     _SingleKeyWriteSegmentBase,
     _WriteSegmentBuilderBase,
@@ -610,7 +611,7 @@ class _SingleKeyWriteSegment(_SingleKeyWriteSegmentBase, WriteSegmentBuilder):
                 # (e.g. insert into existing record).
                 hint = (
                     self._bin_name_hint()
-                    if getattr(e, "result_code", None) == ResultCode.BIN_NAME_TOO_LONG
+                    if getattr(e, "result_code", None) in _BIN_NAME_REJECTION_CODES
                     else None
                 )
                 psdk_exc = _convert_pnc_exception(e, hint=hint)

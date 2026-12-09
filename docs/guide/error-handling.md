@@ -8,6 +8,9 @@ All Aerospike errors extend `AerospikeError`:
 AerospikeError
 ├── TimeoutError
 ├── ConnectionError
+│   ├── SeedDiscoveryError
+│   ├── AddressTranslationError
+│   └── AlternateAddressMissingError
 ├── SerializationError
 ├── SecurityError
 │   ├── AuthenticationError
@@ -49,6 +52,12 @@ covers `BinExistsError`, `BinNotFoundError`, `BinTypeError`, and
 `BinOpInvalidError`), or a leaf class for a specific outcome. The
 secondary-index base is named `SecondaryIndexError` rather than `IndexError` so
 it does not shadow Python's built-in `IndexError`.
+
+The three `ConnectionError` subclasses come from `connect()` when seed
+discovery, address translation, or alternate services leave no seed to
+connect through. The Errors section of
+[Seed Discovery and Address Translation](discovery.md) says when each is
+raised.
 
 `InvalidArgumentError` is raised when a check the client makes before sending
 an operation fails, such as a Top-K `k` outside 1 to 1000. It carries
@@ -195,17 +204,17 @@ the single-key exception shape.
 
 ## Client-Side Guidance (`hint`)
 
-Some result codes name a condition without saying what caused it. The server
-reports `BinNameTooLong` for a bin name over the limit, for instance, but does not
-say *which* bin. For codes whose cause is a common, recognizable
-misconfiguration, the SDK adds local guidance: it is appended to the exception
-message and also kept on its own attribute.
+Some result codes name a condition without saying what caused it. A bin name
+over the limit is rejected, for instance, without saying *which* bin. For codes
+whose cause is a common, recognizable misconfiguration, the SDK adds local
+guidance: it is appended to the exception message and also kept on its own
+attribute.
 
 ```python
 try:
     await session.upsert(customers.id(1)).put({"a_very_long_bin_name": 1}).execute()
 except AerospikeError as err:
-    print(err)         # server message, then the guidance on the next line
+    print(err)         # the rejection, then the guidance on the next line
     print(err.hint)    # just the guidance, or None when there is nothing to add
 ```
 
@@ -213,9 +222,13 @@ When the SDK still holds the operation that failed, the guidance names the
 specific cause rather than the general one:
 
 ```
-Error 21, iter=1, node=10.0.0.4:3000: Bin name length greater than 15 characters or maximum bins exceeded
-Bin name 'a_very_long_bin_name' exceeds the server's 15-character limit.
+Error 4, iter=1, node=10.0.0.4:3000: Invalid argument: Bin name is longer than 15 bytes
+Bin name 'a_very_long_bin_name' exceeds the server's 15-byte limit.
 ```
+
+The name is caught before the request is sent, so this arrives as an
+`InvalidArgumentError` with `ResultCode.PARAMETER_ERROR`. The server's own
+refusal, `ResultCode.BIN_NAME_TOO_LONG`, gets the same guidance.
 
 `hint` is generated locally and never travels the wire — that is the difference
 from `server_message`, which is the server's own text. Most codes carry no hint:

@@ -22,10 +22,12 @@ import pytest
 
 from aerospike_sdk import (
     AerospikeError,
+    AlternateAddressMissingError,
     ClusterDefinition,
     DiscoveryExecutionMode,
     DnsSeedCandidateProvider,
     Host,
+    ResultCode,
     SeedCandidateProvider,
     SeedDiscoveryError,
     SeedMergePolicy,
@@ -103,6 +105,24 @@ class TestSeedCandidateProvider:
         cd = ClusterDefinition(hosts=[]).with_seed_discovery(RegistryDown())
         with pytest.raises(SeedDiscoveryError, match="registry down"):
             await cd.connect()
+
+
+class TestAlternateAddress:
+    """A cluster that publishes no alternate addresses refuses alternate services."""
+
+    async def test_a_seed_with_peers_and_no_alternate_address_fails_the_connect(
+        self, aerospike_host, make_cluster_definition,
+    ):
+        async with make_cluster_definition(aerospike_host).connect() as probe:
+            nodes = probe.nodes()
+            alternate = await nodes[0].info("service-clear-alt")
+        if len(nodes) < 2 or alternate.get("service-clear-alt", "").strip():
+            pytest.skip("the cluster publishes alternate addresses, or has one node")
+
+        cd = make_cluster_definition(aerospike_host).using_services_alternate()
+        with pytest.raises(AlternateAddressMissingError) as exc_info:
+            await cd.connect()
+        assert exc_info.value.result_code == ResultCode.ALTERNATE_ADDRESS_MISSING
 
 
 @pytest.fixture

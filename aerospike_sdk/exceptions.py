@@ -206,8 +206,8 @@ class ConnectionError(AerospikeError):
 class SeedDiscoveryError(ConnectionError):
     """Raised when the seed candidate provider fails and no seed is left.
 
-    Raised by ``connect()`` when the provider fails and the cluster
-    definition has no hosts of its own to fall back to. A failed periodic
+    Raised by ``connect()`` when the provider fails, or returns no host, and
+    the cluster definition has no hosts of its own to fall back to. A failed periodic
     refresh on a running client keeps the last good seeds and is logged
     instead.
 
@@ -231,8 +231,8 @@ class AddressTranslationError(ConnectionError):
     The translator had no mapping for an advertised address while
     ``on_miss`` is ``STRICT`` (``ResultCode.TRANSLATION_MISS``), or mapped
     two nodes to the same address (``ResultCode.TRANSLATION_COLLISION``).
-    The client skips such a node and logs why, so this surfaces only where a
-    caller is handed the failure itself.
+    The client skips such a peer and logs why. ``connect()`` raises it when a
+    strict miss on the seeds themselves leaves none to connect to.
 
     Attributes:
         result_code: ``ResultCode.TRANSLATION_MISS`` or
@@ -244,6 +244,35 @@ class AddressTranslationError(ConnectionError):
             ...
         except AddressTranslationError as exc:
             log.error("translator misconfigured: %s", exc)
+    """
+
+
+class AlternateAddressMissingError(ConnectionError):
+    """Raised when a seed has no alternate address and alternate services are on.
+
+    With :meth:`~aerospike_sdk.ClusterDefinition.using_services_alternate`
+    enabled, a seed that publishes no ``alternate-access-address`` while its
+    standard peers list names other nodes is refused: those peers could not
+    be reached, and the client would start on what looks like a healthy
+    one-node cluster. ``connect()`` raises this error when that leaves no
+    seed to connect through. A seed with no peers still connects, and a peer
+    with no alternate address is skipped; both are logged.
+
+    Attributes:
+        result_code: ``ResultCode.ALTERNATE_ADDRESS_MISSING``.
+
+    Example::
+
+        try:
+            cluster = await (
+                ClusterDefinition("10.0.0.1", 3000).using_services_alternate().connect()
+            )
+        except AlternateAddressMissingError as exc:
+            log.error("cluster publishes no alternate addresses: %s", exc)
+
+    See Also:
+        :meth:`~aerospike_sdk.ClusterDefinition.using_services_alternate`:
+            Turns alternate services on or off.
     """
 
 
@@ -771,6 +800,7 @@ _RC_TO_TYPE: dict[ResultCode, type[AerospikeError]] = {
     ResultCode.QUERY_TERMINATED: QueryTerminatedError,
     ResultCode.SERIALIZE_ERROR: SerializationError,
     ResultCode.GENERATION_ERROR: GenerationError,
+    ResultCode.ALTERNATE_ADDRESS_MISSING: AlternateAddressMissingError,
     ResultCode.SEED_DISCOVERY_FAILED: SeedDiscoveryError,
     ResultCode.TRANSLATION_MISS: AddressTranslationError,
     ResultCode.TRANSLATION_COLLISION: AddressTranslationError,
@@ -909,7 +939,7 @@ _SUBCODE_GUIDANCE: dict[tuple[ResultCode, int], str] = {
 _RC_GUIDANCE: dict[ResultCode, str] = {
     ResultCode.BIN_NAME_TOO_LONG: (
         "The server rejected the operation over bin naming. This code covers "
-        "two causes: a bin name longer than 15 characters, or a record with "
+        "two causes: a bin name longer than 15 bytes, or a record with "
         "too many bins. Enable extended error detail to get the subcode that "
         "tells them apart."
     ),
