@@ -34,7 +34,7 @@ DS = DataSet.of(NS, SET)
 async def cluster(aerospike_host, make_cluster_definition):
     async with make_cluster_definition(aerospike_host).connect() as c:
         session = c.create_session()
-        for i in range(1, 40):
+        for i in range(1, 41):
             await session.delete(DS.id(i)).execute()
         yield c
 
@@ -855,3 +855,67 @@ class TestRemoveReturnType:
         ).first_or_raise()
         lst = lst_rs.record_or_raise().bins["m"]
         assert [int(x) for x in lst] == [1, 3]
+
+
+# ===================================================================
+# Index and rank terminals on list selectors
+# ===================================================================
+
+
+class TestListSelectorIndexRankTerminals:
+    """Multi-element results are compared as sets so they don't depend on server order."""
+
+    @staticmethod
+    async def _write_list(session, n: int):
+        k = _key(n)
+        await session.upsert(k).put({"nums": [40, 10, 50, 20, 30]}).execute()
+        return k
+
+    async def test_get_indexes_by_value_relative_rank_range(self, cluster):
+        session = cluster.create_session()
+        k = await self._write_list(session, 37)
+
+        # 20 has rank 1, so relative ranks 1..2 are ranks 2..3: the values 30 and 40,
+        # at indexes 4 and 0.
+        rs = await (
+            await session.query(k)
+            .bin("nums").on_list_value_relative_rank_range(20, 1, 2).get_indexes()
+            .execute()
+        ).first_or_raise()
+        assert set(rs.record_or_raise().bins["nums"]) == {0, 4}
+
+    async def test_get_reverse_indexes_by_index(self, cluster):
+        session = cluster.create_session()
+        k = await self._write_list(session, 38)
+
+        # Index 1 is reverse index 5 - 1 - 1 = 3.
+        rs = await (
+            await session.query(k)
+            .bin("nums").on_list_index(1).get_reverse_indexes()
+            .execute()
+        ).first_or_raise()
+        assert rs.record_or_raise().bins["nums"] == 3
+
+    async def test_get_ranks_by_value_range(self, cluster):
+        session = cluster.create_session()
+        k = await self._write_list(session, 39)
+
+        # [20, 41) selects 40, 20 and 30, whose ranks are 3, 1 and 2.
+        rs = await (
+            await session.query(k)
+            .bin("nums").on_list_value_range(20, 41).get_ranks()
+            .execute()
+        ).first_or_raise()
+        assert set(rs.record_or_raise().bins["nums"]) == {1, 2, 3}
+
+    async def test_get_reverse_ranks_by_value(self, cluster):
+        session = cluster.create_session()
+        k = await self._write_list(session, 40)
+
+        # 40 has rank 3, so its reverse rank is 5 - 1 - 3 = 1.
+        rs = await (
+            await session.query(k)
+            .bin("nums").on_list_value(40).get_reverse_ranks()
+            .execute()
+        ).first_or_raise()
+        assert rs.record_or_raise().bins["nums"] == [1]
