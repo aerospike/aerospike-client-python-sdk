@@ -377,6 +377,10 @@ Each change names the operations it applies to: `all=` covers every
 operation, and narrower scopes such as `reads=`, `reads_batch=`, or
 `writes_sc=` override it for their operations.
 
+Building one directly, as `Behavior(name, {Scope.ALL: Settings(...)})`, derives
+from `Behavior.DEFAULT` too unless you pass a `parent`, so every behavior keeps
+the defaults beneath its own changes.
+
 The fields that choose among server behaviors take a member of an enum from
 `aerospike_sdk.policy`, in the scope the setting applies to. Commit level is
 an AP setting, so it goes in `writes_ap=`:

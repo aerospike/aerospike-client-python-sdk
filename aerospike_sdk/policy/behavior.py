@@ -107,6 +107,52 @@ class Behavior:
         *,
         on: Optional[Iterable[_OnEntry]] = None,
     ) -> None:
+        """Create a behavior that layers ``patches`` over ``parent``.
+
+        Prefer :meth:`derive_with_changes`, which takes keyword scopes and
+        sets the parent for you.
+
+        Example::
+
+            verbose = Behavior(
+                "verbose-errors",
+                {Scope.ALL: Settings(error_detail_verbosity=ErrorDetailVerbosity.MESSAGE)},
+            )
+            session = cluster.create_session(verbose)
+
+        Args:
+            name: Identifier for the behavior, used by the registry and
+                config files.
+            patches: Scope-keyed settings layered over the parent's.
+            parent: Behavior to inherit from. Omit it to inherit from
+                :attr:`DEFAULT`; a behavior with no defaults beneath it
+                would lose settings such as durable deletes on
+                strong-consistency namespaces.
+            on: ``(Selector, Settings)`` pairs applied after ``patches``.
+
+        Raises:
+            TypeError: An ``on`` entry is not a ``(Selector, Settings)`` pair.
+            ValueError: An ``on`` entry sets a field its selector cannot use.
+
+        See Also:
+            :meth:`derive_with_changes`: The keyword-based way to derive.
+        """
+        self._init(name, patches, Behavior.DEFAULT if parent is None else parent, on)
+
+    @classmethod
+    def _root(cls, name: str, patches: Dict[Scope, Settings]) -> Behavior:
+        """Build a behavior with no parent; only :attr:`DEFAULT` is one."""
+        root = cls.__new__(cls)
+        root._init(name, patches, None, None)
+        return root
+
+    def _init(
+        self,
+        name: str,
+        patches: Dict[Scope, Settings],
+        parent: Optional[Behavior],
+        on: Optional[Iterable[_OnEntry]],
+    ) -> None:
         self._name = name
         self._patches: Dict[Scope, Settings] = dict(patches)
         self._on: Tuple[_OnEntry, ...] = _checked_on(on)
@@ -131,7 +177,7 @@ class Behavior:
 
     @property
     def parent(self) -> Optional[Behavior]:
-        """Behavior from which this one inherits, or ``None`` for root."""
+        """Behavior from which this one inherits; ``None`` only for :attr:`DEFAULT`."""
         return self._parent
 
     @property
@@ -491,7 +537,7 @@ def _set_if(patches: Dict[Scope, Settings], scope: Scope, settings: Optional[Set
 
 # -- Pre-defined Behaviors ---------------------------------------------------
 
-Behavior.DEFAULT = Behavior(
+Behavior.DEFAULT = Behavior._root(
     name="DEFAULT",
     patches={
         Scope.ALL: Settings(
