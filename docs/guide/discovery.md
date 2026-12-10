@@ -201,8 +201,10 @@ bounds them with its `timeout`.
 
 ## In the SDK config file
 
-Both settings have a block in each `system:` profile. The keys use
-milliseconds, as the spelling shared across Aerospike SDKs does:
+Both settings have a block in each `system:` profile. Their durations are
+integer milliseconds in keys ending in `_ms`, the spelling of the discovery
+keys in the client configuration format. Other `system:` durations, such as
+`tend_interval`, take strings like `"1s"`:
 
 ```yaml
 system:
