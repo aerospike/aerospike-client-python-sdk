@@ -337,6 +337,28 @@ finally:
 To cap how many records you get in total — rather than how many arrive per trip
 — use `limit()`.
 
+### Sorting and Paging Results
+
+A query returns records in no particular order. To sort or page them, collect
+the stream and use plain Python: a tuple sort key covers several columns and
+mixed directions, and slicing covers pages.
+
+```python
+stream = await session.query(users).where("$.age > 18").limit(1000).execute()
+results = [r for r in await stream.collect() if r.is_ok]
+
+# Oldest first, then by name
+results.sort(key=lambda r: (-r.record.bins["age"], r.record.bins["name"].lower()))
+
+page_size = 20
+pages = [results[i:i + page_size] for i in range(0, len(results), page_size)]
+first_page = pages[0] if pages else []
+```
+
+The whole result sits in memory, so bound it with `limit()`. Re-sorting or
+jumping to another page needs no new query, and one record can be picked out by
+key with `next((r for r in results if r.key == key), None)`.
+
 ## RecordResult
 
 Each item in the stream is a [`RecordResult`](../api/record-result.md):
