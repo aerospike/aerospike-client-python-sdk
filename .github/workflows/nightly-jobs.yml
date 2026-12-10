@@ -584,6 +584,9 @@ jobs:
           AEROSPIKE_TLS_CA_FILE: ${{ steps.aerospike.outputs.tls-cert-dir }}/ca.crt
           AEROSPIKE_TLS_CLIENT_CERT_FILE: ${{ steps.aerospike.outputs.tls-cert-dir }}/client.crt
           AEROSPIKE_TLS_CLIENT_KEY_FILE: ${{ steps.aerospike.outputs.tls-cert-dir }}/client.key
+          # Must match protocols in .github/aerospike-tls.conf. Unset, the
+          # refused-version test skips, which --forbid-skips fails.
+          AEROSPIKE_TLS_SERVER_PROTOCOLS: TLSv1.2
           AEROSPIKE_USER: admin
           AEROSPIKE_PASSWORD: admin
         run: |
