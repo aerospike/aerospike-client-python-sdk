@@ -122,7 +122,7 @@ Each returned list is the same length as `keys` and positional: a slot holds tha
 - **Server batch** sends **one wire request per node** covering all that node's keys — it amortizes network round-trips *and* client submission. It's the wire-efficient choice.
 - **The window API** issues **N independent single-record wire ops**, fused only at the client submission boundary (one crossing, one completion). It amortizes **only the client-side per-op cost** — the wire still carries N requests.
 
-So the window API is a *client-overhead* win, not a *network-efficiency* win. On a fast (LAN/VPC) link its lean direct-submission path actually **outruns the async server-batch path** — roughly 2× on the same run, because the async builder-batch pays the builder + stream overhead the window API skips (and at far lower tail latency: window p99 ~5ms vs async batch=128 p99 ~30ms). But on a high-latency/WAN link, batch's fewer round-trips win decisively; and on the **sync** path the builder batch is the throughput king (~**506K** at batch=128 — none of the async hot-path tax).
+So the window API is a *client-overhead* win, not a *network-efficiency* win. On a fast (LAN/VPC) link its lean direct-submission path actually **outruns the async server-batch path** — roughly 2× on the same run, because the async builder-batch pays the builder + stream overhead the window API skips (and at far lower tail latency: window p99 ~5ms vs async batch=128 p99 ~30ms). But on a high-latency/WAN link, batch's fewer round-trips win decisively; and on the **sync** path the builder batch is the throughput king (~**631K** at batch=128 — none of the async hot-path tax).
 
 Rule of thumb: **window API** when you're async, on a fast network, and want per-op independence (each key its own op, policy, and failure) at low latency; **server batch** when you're on a constrained/high-RTT link, moving very large key sets, want server-batch semantics, or you're on sync.
 
@@ -296,15 +296,15 @@ When the workload can group keys per call, both the [async window API](#async-wi
 
 | Mode | Window / Batch | Peak TPS |
 |---|---|---|
-| **Sync builder** (server batch) | 128 | **~506K** |
-| **Async window API** (`get_many`/`put_many`) | window=16 | **~376K** |
-| AsyncPool builder (server batch), 4×64 | 64 | ~332K |
-| Async single-loop builder (server batch), 32 tasks | 128 | ~205K |
+| **Sync builder** (server batch) | 128 | **~631K** |
+| AsyncPool builder (server batch), 4×64 | 64 | ~412K |
+| **Async window API** (`get_many`/`put_many`), one loop | window=16 | **~376K** |
+| Async single-loop builder (server batch), 32 tasks | 128 | ~204K |
 
-The **async window API** is client-side fusion of N independent point ops (not a server batch — see [above](#async-window-api)); it's the top *async* throughput mode. Server batch (`session.query([keys])`) is more wire-efficient (one request per node) and wins on high-latency/WAN links and on the sync path.
+The **async window API** is client-side fusion of N independent point ops (not a server batch — see [above](#async-window-api)); run across an `AsyncPool` (~426K) it's the top *async* throughput mode. Server batch (`session.query([keys])`) is more wire-efficient (one request per node) and wins on high-latency/WAN links and on the sync path.
 
 **Practical reading:**
-- If your workload can batch keys, the **sync builder with multi-key `session.query([keys])` or multi-key write chains** is the highest-throughput mode — scales to ~506K TPS at batch=128. Doubling the batch size keeps amortizing the per-call cost.
+- If your workload can batch keys, the **sync builder with multi-key `session.query([keys])` or `session.upsert(dataset).bins(...).row(...)` batch writes** is the highest-throughput mode — scales to ~631K TPS at batch=128. Doubling the batch size keeps amortizing the per-call cost.
 - For single-key workloads on free-threaded Python, **AsyncPool fast-path at 4-8 loops** delivers **~280-317K TPS** — above sync fast-path (~241K); the **async window API** (`get_many`/`put_many`) goes higher still at ~376K when you have a window of keys in hand. If you prefer sync, the fast-path is still the best non-experimental sync mode.
 - On regular Python (GIL on), AsyncPool 4×64 (~117K) edges out single-client async (~110K) and is roughly 2× sync fast-path (~52K). Under non-FT, AsyncPool is now a slight win rather than a loss thanks to uvloop inside the pool.
 
@@ -315,4 +315,4 @@ The cost stacks for sync and async used to diverge sharply — async historicall
 - **Sync clients pay only the PyO3 boundary cost** plus a per-op thread-handoff between caller and Tokio (~71 µs per op). PSDK fast-path adds ~3-5% on top of PNC direct — the SDK layer is essentially free.
 - **Async clients pay PyO3 + asyncio event-loop scheduling**. The drainer thread eliminates per-batch `Python::attach` churn on Tokio workers; uvloop reduces per-op loop-thread cost. With both, single-loop async tops out around 130K TPS (the asyncio loop thread is now the single-threaded bottleneck, doing per-op `set_result` and task wakeup).
 - **AsyncPool with N loops** breaks past the single-loop ceiling by parallelizing the loop work across N Python threads. 4-8 loops scale to 280-317K TPS — above the production sync ceiling on the same hardware.
-- **The chained-builder API pays an additional Python-interpreter cost** on single-key calls — per-op object allocation, validation, and stream-wrap cost. On batch calls, that cost amortizes across keys; at batch=128 the sync builder reaches ~506K TPS — much higher than any single-key cell. Use the fast-path (`session.get`/`session.put`) for single-key dispatch without filters; use the builder with batching for high-throughput bulk workloads.
+- **The chained-builder API pays an additional Python-interpreter cost** on single-key calls — per-op object allocation, validation, and stream-wrap cost. On batch calls, that cost amortizes across keys; at batch=128 the sync builder reaches ~631K TPS — much higher than any single-key cell. Use the fast-path (`session.get`/`session.put`) for single-key dispatch without filters; use the builder with batching for high-throughput bulk workloads.

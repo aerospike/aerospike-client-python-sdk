@@ -61,6 +61,7 @@ class WorkloadConfig:
     duration_sec: float
     max_ops: Optional[int]
     batch_size: int
+    """For RU/RR: keys per batch read. Writes stay single-key unless ``batch_writes``."""
     latency_columns: int
     latency_shift: int
     mode: str
@@ -77,6 +78,11 @@ class WorkloadConfig:
     auth_mode: Optional[str] = None
     many_size: int = 16
     """For ``--mode async-many``: keys per ``get_many``/``put_many`` call."""
+    batch_count: str = "calls"
+    """``calls``: a batch counts as one op, failed if any row failed.
+    ``records``: each row counts as one op."""
+    batch_writes: bool = False
+    """When True, RU/RR writes are batches too, one row of fresh values per key."""
     auth_user: Optional[str] = None
     auth_password: Optional[str] = None
     services_alternate: Optional[bool] = None
@@ -263,7 +269,22 @@ def build_arg_parser() -> argparse.ArgumentParser:
         "--batch-size",
         type=int,
         default=0,
-        help="If >1, each operation touches this many keys in one batch command.",
+        help="RU/RR only: if >1, each read is one batch command over this many "
+        "distinct keys. Writes stay single-key unless --batch-writes.",
+    )
+    p.add_argument(
+        "--batch-count",
+        choices=("calls", "records"),
+        default="calls",
+        help="How a batch is counted: 'calls' counts each batch command as one "
+        "op (failed if any row failed); 'records' counts each row. "
+        "(default: %(default)s)",
+    )
+    p.add_argument(
+        "--batch-writes",
+        action="store_true",
+        help="With --batch-size >1, make RU/RR writes batches too: one row of "
+        "fresh bin values per key, written as one batch command.",
     )
     p.add_argument(
         "--latency",
@@ -513,6 +534,11 @@ def config_from_args(ns: argparse.Namespace) -> WorkloadConfig:
     if auth_user and not auth_mode:
         auth_mode = "INTERNAL"
     batch_size = int(ns.batch_size)
+    batch_writes = bool(getattr(ns, "batch_writes", False))
+    if batch_size > 1 and kind not in (WorkloadKind.READ_UPDATE, WorkloadKind.READ_REPLACE):
+        raise SystemExit("--batch-size applies to the RU and RR workloads only")
+    if batch_writes and batch_size <= 1:
+        raise SystemExit("--batch-writes needs --batch-size > 1")
     prebuilt = int(getattr(ns, "prebuilt_keys", 0) or 0)
     # Batches hold distinct keys, so a batch cannot exceed the key space, and
     # a prebuilt list feeding batches must itself be distinct and batch-sized.
@@ -539,6 +565,8 @@ def config_from_args(ns: argparse.Namespace) -> WorkloadConfig:
         max_ops=ns.max_ops,
         batch_size=max(0, int(ns.batch_size)),
         many_size=max(1, int(ns.many_size)),
+        batch_count=getattr(ns, "batch_count", "calls"),
+        batch_writes=batch_writes,
         latency_columns=cols,
         latency_shift=shift,
         mode=ns.mode,
@@ -570,4 +598,16 @@ def config_from_args(ns: argparse.Namespace) -> WorkloadConfig:
         prebuilt_keys=max(0, int(getattr(ns, "prebuilt_keys", 0))),
         conn_pools_per_node=int(getattr(ns, "conn_pools_per_node", 0) or 0),
         current_thread_runtime=bool(getattr(ns, "current_thread_runtime", False)),
+    )
+
+
+def describe_batch(cfg: WorkloadConfig) -> Optional[str]:
+    """One line saying what a batch run does and counts, or None for a non-batch run."""
+    if cfg.batch_size <= 1:
+        return None
+    writes = "batched" if cfg.batch_writes else "single-key"
+    unit = "batch call" if cfg.batch_count == "calls" else "record"
+    return (
+        f"Batch: {cfg.batch_size} keys per read; writes {writes}; "
+        f"TPS counts one op per {unit}."
     )

@@ -304,12 +304,22 @@ if [[ -x benchmarks/rust-core/target/release/rust-core ]]; then
   done
 fi
 
+# The published batch tables batch writes and count records; size 1 is the
+# single-key baseline, where the batch-only flags are rejected.
+batch_flags() {
+  if (( $1 > 1 )); then
+    echo "--batch-size $1 --batch-writes --batch-count records"
+  else
+    echo "--batch-size $1"
+  fi
+}
+
 # --- PSDK async batch sweep (single-loop builder, 32 tasks, FT) ------------
 for bsz in 1 4 16 32 64 128; do
   tag="psdk_async_builder_batch${bsz}_z32_gil0"
   PYTHON_GIL=0 \
     run "$tag" python -m benchmarks.benchmark "${ARGS[@]}" \
-      --mode async -z 32 --no-fast-path --batch-size $bsz
+      --mode async -z 32 --no-fast-path $(batch_flags $bsz)
 done
 
 # --- PSDK AsyncPool batch sweep (4×64, FT) ---------------------------------
@@ -317,7 +327,7 @@ for bsz in 1 4 16 32 64; do
   tag="psdk_pool_builder_batch${bsz}_4x64_gil0"
   PYTHON_GIL=0 \
     run "$tag" python -m benchmarks.benchmark "${ARGS[@]}" \
-      --mode async --pool-loops 4 -z 64 --no-fast-path --batch-size $bsz
+      --mode async --pool-loops 4 -z 64 --no-fast-path $(batch_flags $bsz)
 done
 
 # --- PSDK sync builder batch sweep (32 threads, FT) ------------------------
@@ -325,7 +335,7 @@ for bsz in 1 4 16 32 64 128; do
   tag="psdk_sync_builder_batch${bsz}_t32_gil0"
   PYTHON_GIL=0 \
     run "$tag" python -m benchmarks.benchmark "${ARGS[@]}" \
-      --mode sync --threads 32 --no-fast-path --batch-size $bsz
+      --mode sync --threads 32 --no-fast-path $(batch_flags $bsz)
 done
 
 echo "[done] $(ls -1 "$OUT" | wc -l) cells in $OUT"

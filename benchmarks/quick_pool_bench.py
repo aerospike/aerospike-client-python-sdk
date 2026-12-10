@@ -16,7 +16,7 @@
 
 """Quick multi-loop perf check — single Client vs AsyncPool, RU,50 fast path.
 
-Mirrors the per-op work of ``benchmarks.workers._one_op_async`` on the fast
+Mirrors the per-op work of ``benchmarks.workers._build_op_async`` on the fast
 path (one int bin by default, random key in ``[0, keys)``, 50/50 read/write
 split, ``session.get`` and ``session.put`` primitives — no QueryBuilder).
 Single Client at ``loop_count=1`` matches the PAR-357 async Fast Path

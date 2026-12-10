@@ -30,7 +30,12 @@ if str(_ROOT) not in sys.path:
     sys.path.insert(0, str(_ROOT))
 
 import benchmarks._env  # noqa: E402, F401 — load aerospike.env before arg parsing
-from benchmarks.config import WorkloadKind, build_arg_parser, config_from_args  # noqa: E402
+from benchmarks.config import (  # noqa: E402
+    WorkloadKind,
+    build_arg_parser,
+    config_from_args,
+    describe_batch,
+)
 from benchmarks.stats import StatsCollector, latency_column_labels  # noqa: E402
 from benchmarks.workers import (  # noqa: E402
     run_async,
@@ -257,15 +262,9 @@ async def async_main() -> int:
     if cfg.duration_sec <= 0:
         print("--duration must be positive", file=sys.stderr)
         return 2
-    if cfg.batch_size > 1 and cfg.workload in (
-        WorkloadKind.READ_MODIFY_INCREMENT,
-        WorkloadKind.READ_MODIFY_DECREMENT,
-    ):
-        print(
-            "batch-size > 1 is not supported for RMI/RMD workloads",
-            file=sys.stderr,
-        )
-        return 2
+    batch_line = describe_batch(cfg)
+    if batch_line:
+        print(batch_line)
     if cfg.truncate_before_run:
         await _truncate_set(cfg)
     if cfg.load_before_run and cfg.workload != WorkloadKind.INSERT:

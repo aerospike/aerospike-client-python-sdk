@@ -219,47 +219,71 @@ Framework latency is histogram-bucketed at 100 µs granularity (`--with-telemetr
 
 The single-key cells above measure one record per `execute()`. Real applications often batch multiple keys per call to amortize network and per-op overhead. The sweeps below hold concurrency constant (32 threads / tasks) and vary `--batch-size`. Free-threaded only.
 
-### PSDK sync builder
+`--batch-size N` applies to the RU and RR workloads. Three flags decide what a batch run measures:
 
-`session.query([keys]).execute()` and `session.upsert([keys]).put(b).execute()`. Routes through PNC's `batch_read_blocking` / `batch_operate_blocking` directly — no asyncio loop in the path.
+- **Reads**: each read is one batch command over `N` distinct random keys, `session.query([keys]).execute()`.
+- **Writes**: single-key by default. `--batch-writes` makes each write one batch command too, with fresh bin values per key, `session.upsert(dataset).bins(...).row(id, *values)` (`session.replace` for RR).
+- **Counting**: `--batch-count calls` (the default) counts each batch command as one op, failed if any row failed (a not-found row is not a failure). `--batch-count records` counts each row as one op.
+
+The run prints a `Batch:` line naming the mode, because TPS under `calls` and `records` differs by up to a factor of `N`.
+
+Measured 2026-12-10: bench client (8 vCPU) against the 3-node cluster, free-threaded Python 3.14.6, PNC 1.0.1.dev165, 100K loaded keys, `-o I8`, RU 50/50, 15 s per cell, median of 3 rounds in rotated order, 0 errors across all 93 runs.
+
+### Batched writes, counting records
+
+`--batch-writes --batch-count records`, the flags the matrix scripts pass for every batch size above 1. Each call is a batch read of `N` keys or a batch write of `N` keys with fresh values per key, and every row counts as one op. The b=1 row is the single-key builder.
+
+#### PSDK sync builder
+
+32 threads. Routes through PNC's `batch_read_blocking` / `batch_operate_blocking` directly — no asyncio loop in the path.
 
 | Batch size | Total TPS | × b=1 |
 |---|---|---|
-| 1 | 154,516 | 1.00× |
-| 4 | 154,942 | 1.00× |
-| 16 | 349,128 | 2.26× |
-| 32 | 444,176 | 2.87× |
-| 64 | 505,440 | 3.27× |
-| **128** | **506,432** | **3.28×** |
+| 1 | 157,692 | 1.00× |
+| 4 | 139,192 | 0.88× |
+| 16 | 345,200 | 2.19× |
+| 32 | 468,640 | 2.97× |
+| 64 | 573,600 | 3.64× |
+| **128** | **631,040** | **4.00×** |
 
-### PSDK async single-loop builder
+#### PSDK async single-loop builder
 
-`await session.query([keys]).execute()` and friends — one event loop, 32 concurrent tasks.
+One event loop, 32 concurrent tasks.
 
 | Batch size | Total TPS | × b=1 |
 |---|---|---|
-| 1 | 64,484 | 1.00× |
-| 4 | 60,582 | 0.94× |
-| 16 | 116,664 | 1.81× |
-| 32 | 134,496 | 2.09× |
-| 64 | 163,552 | 2.54× |
-| **128** | **173,888** | **2.70×** |
+| 1 | 71,853 | 1.00× |
+| 4 | 57,392 | 0.80× |
+| 16 | 114,368 | 1.59× |
+| 32 | 156,576 | 2.18× |
+| 64 | 179,200 | 2.49× |
+| **128** | **204,288** | **2.84×** |
 
-### PSDK async AsyncPool builder
+#### PSDK async AsyncPool builder
 
 Four event loops × 64 tasks per loop. Free-threaded only.
 
 | Batch size | Total TPS | × b=1 (pool) |
 |---|---|---|
-| 1 | 182,546 | 1.00× |
-| 4 | 147,270 | 0.81× |
-| 16 | 252,696 | 1.38× |
-| 32 | 292,912 | 1.60× |
-| **64** | **332,256** | **1.77×** |
+| 1 | 180,836 | 1.00× |
+| 4 | 142,444 | 0.79× |
+| 16 | 294,208 | 1.63× |
+| 32 | 363,232 | 2.01× |
+| **64** | **412,256** | **2.28×** |
+
+### Default flags: batch reads, single-key writes, counting calls
+
+The same cells at batch size 64 with no batch flags, the form to set beside tools that batch only reads and count a batch call as one op. Half the ops are 64-key batch reads and half are single-key writes, so *Total ops/s* is calls, and *Read records/s* multiplies the batch reads by 64.
+
+| Mode | Total ops/s | Read records/s | Single-key writes/s |
+|---|---|---|---|
+| Sync builder, 32 threads | 24,548 | 784,384 | 12,226 |
+| Async single-loop, 32 tasks | 9,076 | 289,088 | 4,531 |
+| AsyncPool, 4 × 64 | 21,950 | 703,360 | 10,980 |
 
 ### PSDK async window API (`get_many`/`put_many`)
 
-`await session.get_many([keys])` / `session.put_many([keys], bins)` — **client-side** fusion of N independent point ops per call (NOT a server batch: each key stays its own wire op; only the client submission + completion are fused). Single event loop, 32 concurrent windows. *All tables in this doc were re-measured 2026-07-28 on core `4dd1a93` (v3) / PNC `0.6.0a7.dev6`, 0 errors across every cell — so cross-table comparisons are now apples-to-apples on one core.*
+`await session.get_many([keys])` / `session.put_many([keys], bins)` — **client-side** fusion of N independent point ops per call (NOT a server batch: each key stays its own wire op; only the client submission + completion are fused). Single event loop, 32 concurrent windows. *The single-key and window tables in this doc were measured 2026-07-28 on core `4dd1a93` (v3) / PNC `0.6.0a7.dev6`, 0 errors across every cell, so they compare apples-to-apples on one core; the batch tables above come from a later build (see their date) and compare with each other.*
 
 | Window size | Total TPS | p99 | × single-op (z512) |
 |---|---|---|---|
@@ -287,9 +311,9 @@ The top of the curve is **flat**: going 256→1024 in-flight adds only ~8% TPS b
 
 **Shape rule:** at a fixed in-flight budget, prefer **larger windows with fewer tasks** (higher `k`, lower `z`) — fewer task-resumes and more fusion per crossing give higher TPS *and* lower latency (`z16·k8` beats `z32·k4` at 512 in-flight on both axes). And 4 loops beats 8 — eight over-saturates (k=32 collapses to ~247K @ 23 ms). Free-threaded only (`AsyncPool` needs the GIL off).
 
-**Headline**: the **PSDK sync builder scales through batch=128 to ~506K TPS** — the highest framework number in the matrix. Sync batch routes via PNC's `batch_*_blocking` entries with one PyO3 boundary per batch, so doubling the batch size keeps amortizing the per-call Python cost. The b=128 peak is 3.3× the single-key sync builder.
+**Headline**: the **PSDK sync builder scales through batch=128 to ~631K TPS** — the highest framework number in the matrix. Sync batch routes via PNC's `batch_*_blocking` entries with one PyO3 boundary per batch, so doubling the batch size keeps amortizing the per-call Python cost. The b=128 peak is 4.0× the single-key sync builder.
 
-The async single-loop sweep tops out around 174K (batch=128) — the asyncio ↔ Tokio bridge cost per `execute()` doesn't go away just because each call moves more data. AsyncPool recovers most of that by running 4 loops in parallel, hitting 332K at batch=64.
+The async single-loop sweep tops out around 204K (batch=128) — the asyncio ↔ Tokio bridge cost per `execute()` doesn't go away just because each call moves more data. AsyncPool recovers most of that by running 4 loops in parallel, hitting 412K at batch=64.
 
 ## Stack cost analysis
 
@@ -344,8 +368,8 @@ On v3/`dev6` the PyO3 + per-op Python ↔ Tokio handoff cost has closed to withi
 - **PSDK SDK layer is essentially free** on both sync and async paths — ~3-8% over PNC direct on either side. Most cost is below PSDK in PNC + PyO3.
 - **PNC's drainer thread** moves all asyncio-loop wake-ups onto a single persistent waker thread, eliminating per-batch `Python::attach` churn on Tokio workers. This is what lifted async TPS substantially over earlier reference numbers (e.g., AsyncPool 4×64 went from 173K → 280K).
 - **uvloop is installed by default** under FT and non-FT Linux/macOS. It lifts single-loop async ~15% on top of the drainer; multi-loop (AsyncPool) sees ~0-3% extra because the per-loop work is already parallelized.
-- **The chained-builder API pays a per-op Python tax** on single-key calls (~30% vs fast-path on sync). On batch calls, that cost amortizes across keys: at batch=128 the sync builder reaches ~506K TPS — far above any single-key cell.
-- **For maximum throughput**: use the **sync builder with batches** (multi-key `session.query([keys])` / multi-key write chains) on free-threaded Python when the workload tolerates batching — ~506K TPS at batch=128. For single-key sync workloads, the **fast-path** (`session.get` / `session.put`) gives ~241K TPS. For async workloads, **AsyncPool 4-8 loops** delivers 280-317K TPS — above the sync fast-path ceiling — and the **async window API** (`get_many`/`put_many`) across an `AsyncPool` is the top async mode — **~426K @ p99 2.6ms** balanced (`4 loops × z16 × k8`), **~343K @ p99 0.9ms** if you need sub-millisecond tails, up to a ~442K peak whose ~6ms tail buys only a few percent more. Reserve `--current-thread-runtime` (experimental — see the warning above) for tightly-controlled benchmarking, not production.
+- **The chained-builder API pays a per-op Python tax** on single-key calls (~30% vs fast-path on sync). On batch calls, that cost amortizes across keys: at batch=128 the sync builder reaches ~631K TPS — far above any single-key cell.
+- **For maximum throughput**: use the **sync builder with batches** (multi-key `session.query([keys])` / `session.upsert(dataset).bins(...).row(...)` batch writes) on free-threaded Python when the workload tolerates batching — ~631K TPS at batch=128. For single-key sync workloads, the **fast-path** (`session.get` / `session.put`) gives ~241K TPS. For async workloads, **AsyncPool 4-8 loops** delivers 280-317K TPS — above the sync fast-path ceiling — and the **async window API** (`get_many`/`put_many`) across an `AsyncPool` is the top async mode — **~426K @ p99 2.6ms** balanced (`4 loops × z16 × k8`), **~343K @ p99 0.9ms** if you need sub-millisecond tails, up to a ~442K peak whose ~6ms tail buys only a few percent more. Reserve `--current-thread-runtime` (experimental — see the warning above) for tightly-controlled benchmarking, not production.
 
 ## Fast-path vs builder
 
@@ -362,7 +386,7 @@ Speedup of fast-path over builder on **single-key** dispatch at 32 threads / 4×
 | PSDK async, AsyncPool 4×64 | 180,187 | 280,726 | **1.56×** |
 | PSDK sync | 153,934 | 241,104 | **1.57×** |
 
-These speedups are for single-key dispatch. With batching, the builder amortizes its per-op overhead across many keys per call — at batch=128 the sync builder reaches 506K TPS (vs 241K for sync fast-path). The fast-path stays single-key only; for any workload that can batch, the builder eventually wins.
+These speedups are for single-key dispatch. With batching, the builder amortizes its per-op overhead across many keys per call — at batch=128 the sync builder reaches 631K TPS (vs 241K for sync fast-path). The fast-path stays single-key only; for any workload that can batch, the builder eventually wins.
 
 The builder has irreducible Python overhead per op (builder object allocation, `_OperationSpec` finalization, `RecordResult` wrapping, generator-based stream iteration). The fast-path skips all of it.
 
