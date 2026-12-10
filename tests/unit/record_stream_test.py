@@ -74,6 +74,37 @@ class TestFromList:
         collected = await stream.collect()
         assert collected == []
 
+    async def test_collect_returns_a_new_list_once(self):
+        items = [_ok_result(0), _ok_result(1)]
+        stream = RecordStream._from_list(items)
+        collected = await stream.collect()
+        assert collected == items and collected is not items
+        assert await stream.collect() == []
+
+    async def test_collect_after_pop_returns_the_rest(self):
+        items = [_ok_result(0), _ok_result(1), _ok_result(2)]
+        stream = RecordStream._from_list(items)
+        assert (await stream.pop()) is items[0]
+        assert [r.index for r in await stream.collect()] == [1, 2]
+
+    async def test_close_inside_loop_ends_it(self):
+        stream = RecordStream._from_list([_ok_result(i) for i in range(5)])
+        seen = []
+        async for row in stream:
+            seen.append(row.index)
+            if len(seen) == 2:
+                stream.close()
+        assert seen == [0, 1]
+        assert await stream.collect() == []
+
+    async def test_row_resolves_without_suspending(self):
+        items = [_ok_result(0), _ok_result(1)]
+        stream = RecordStream._from_list(items)
+        steps = stream.__anext__().__await__()
+        with pytest.raises(StopIteration) as stop:
+            next(steps)
+        assert stop.value.value is items[0]
+
 
 # ---------------------------------------------------------------------------
 # _from_single

@@ -165,6 +165,7 @@ from aerospike_sdk.exceptions import (
 )
 from aerospike_sdk.policy.behavior_settings import Mode, OpKind, OpShape, Settings
 from aerospike_sdk.record_result import (
+    _OK,
     RecordResult,
     batch_failure_records_to_results,
     batch_records_to_results,
@@ -2089,7 +2090,7 @@ class _QueryBuilderBase:
         skip the :class:`RecordStream` wrapping. ``keys`` is the request's
         key list, positionally parallel to ``batch_records``.
         """
-        all_results = batch_records_to_results(list(batch_records), keys)
+        all_results = batch_records_to_results(batch_records, keys)
         # A folded chain carries one verb per row (rows follow segment order);
         # a homogeneous batch shares a single verb across every row.
         per_row = (
@@ -2097,6 +2098,16 @@ class _QueryBuilderBase:
             if row_op_types is not None and len(row_op_types) == len(all_results)
             else None
         )
+        # Every row OK and none a UDF: nothing below would drop, route or
+        # rewrite a row, so the converted list is already the answer. Each
+        # row's code is a fresh object, so equality backs up the identity test.
+        if "udf" not in (per_row if per_row is not None else (op_type,)):
+            for r in all_results:
+                code = r.result_code
+                if code is not _OK and code != _OK:
+                    break
+            else:
+                return all_results
         filtered: list[RecordResult] = []
         for i, r in enumerate(all_results):
             row_op = per_row[i] if per_row is not None else op_type
