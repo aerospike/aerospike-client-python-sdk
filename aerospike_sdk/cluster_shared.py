@@ -26,7 +26,7 @@ from __future__ import annotations
 
 import os
 from collections.abc import Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import timedelta
 from typing import Any, Generic, List, Optional, TypeVar, Union, get_args
 
@@ -88,9 +88,12 @@ class _TlsSettings:
     ca_file: Optional[str] = None
     client_cert_file: Optional[str] = None
     client_key_file: Optional[str] = None
+    client_key_password: Optional[str] = field(default=None, repr=False)
     protocols: Optional[list[str]] = None
     ciphers: Optional[list[str]] = None
     for_login_only: bool = False
+    trust_all_certificates: bool = False
+    revoked_serials: Optional[list[int]] = None
 
     def build_tls_config(self) -> TlsConfig:
         """Build the PNC ``TlsConfig``.
@@ -100,8 +103,10 @@ class _TlsSettings:
         which is what a ``tls_name``-only setup needs.
 
         Raises:
-            ValueError: An unrecognized protocol or cipher-suite name, or a
-                protocol and cipher combination that leaves no usable suite.
+            ValueError: An unrecognized protocol or cipher-suite name, a
+                protocol and cipher combination that leaves no usable suite,
+                a negative serial number, or a client key password that does
+                not match the key file.
             aerospike_native.exceptions.IoError: A CA or client file that
                 cannot be read.
         """
@@ -110,15 +115,20 @@ class _TlsSettings:
                 self.ca_file,
                 self.client_cert_file,
                 self.client_key_file,
+                keyfile_password=self.client_key_password,
                 protocols=self.protocols,
                 ciphers=self.ciphers,
                 for_login_only=self.for_login_only,
+                trust_all_certificates=self.trust_all_certificates,
+                revoked_serials=self.revoked_serials,
             )
         return TlsConfig(
             self.ca_file,
             protocols=self.protocols,
             ciphers=self.ciphers,
             for_login_only=self.for_login_only,
+            trust_all_certificates=self.trust_all_certificates,
+            revoked_serials=self.revoked_serials,
         )
 
 
@@ -860,17 +870,20 @@ class ClusterDefinitionBase:
         ca_file: Optional[str] = None,
         client_cert_file: Optional[str] = None,
         client_key_file: Optional[str] = None,
+        client_key_password: Optional[str] = None,
         protocols: Optional[Sequence[str]] = None,
         ciphers: Optional[Sequence[str]] = None,
         for_login_only: bool = False,
+        trust_all_certificates: bool = False,
+        revoked_serials: Optional[Sequence[int]] = None,
     ) -> Self:
         """Connect over TLS with these settings.
 
         Each call replaces any earlier TLS settings on this definition. The
         settings are built into a TLS configuration at ``connect()``, so that
-        is where a missing file, an unknown protocol or cipher name, or a
-        protocol and cipher restriction that leaves no usable suite is
-        reported.
+        is where a missing file, a wrong ``client_key_password``, an unknown
+        protocol or cipher name, a protocol and cipher restriction that leaves
+        no usable suite, or a negative serial number is reported.
 
         Args:
             tls_name: Name the server certificate must carry, also sent as SNI.
@@ -883,6 +896,11 @@ class ClusterDefinitionBase:
             client_cert_file: PEM client certificate for mutual TLS. Requires
                 ``client_key_file``.
             client_key_file: PEM private key for ``client_cert_file``.
+            client_key_password: Password for an encrypted ``client_key_file``
+                (``BEGIN ENCRYPTED PRIVATE KEY``). Required for an encrypted
+                key and refused for a plain one. The key must use PBES2 with
+                AES, keyed by PBKDF2-HMAC-SHA-2 or scrypt, as OpenSSL 1.1 and
+                later write by default.
             protocols: TLS versions to allow, for example ``["TLSv1.3"]``.
                 Defaults to the client's supported set.
             ciphers: Cipher-suite names to allow. Defaults to the client's
@@ -894,13 +912,22 @@ class ClusterDefinitionBase:
                 cleartext at its cleartext service address; no socket is
                 downgraded. Trades data-plane encryption for throughput on
                 trusted networks, and requires credentials on this definition.
+            trust_all_certificates: Accept a server certificate from any issuer
+                and outside its validity dates, so ``ca_file`` and the public
+                roots are not consulted. The certificate must still carry the
+                TLS name and ``revoked_serials`` still applies, but the server
+                is not authenticated: use it only for development and testing.
+            revoked_serials: Serial numbers of server certificates to refuse
+                even when they are otherwise valid, for example a certificate
+                revoked before it expires.
 
         Returns:
             This ClusterDefinition for method chaining.
 
         Raises:
             ValueError: If only one of ``client_cert_file`` and
-                ``client_key_file`` is given.
+                ``client_key_file`` is given, or ``client_key_password`` is
+                given without them.
             ValueError: If ``protocols`` or ``ciphers`` is an empty list.
             TypeError: If ``protocols`` or ``ciphers`` is a single string
                 rather than a list of names.
@@ -909,7 +936,11 @@ class ClusterDefinitionBase:
 
             cd = (
                 ClusterDefinition("db.example.com", 4333)
-                .with_tls_config(tls_name="db.example.com", ca_file="/certs/ca.pem")
+                .with_tls_config(
+                    tls_name="db.example.com",
+                    ca_file="/certs/ca.pem",
+                    revoked_serials=[0x5A3F9C01],
+                )
                 .with_native_credentials("app", "secret")
             )
 
@@ -921,14 +952,19 @@ class ClusterDefinitionBase:
             raise ValueError(
                 "mutual TLS needs both client_cert_file and client_key_file",
             )
+        if client_key_password is not None and not client_key_file:
+            raise ValueError("client_key_password needs client_cert_file and client_key_file")
         self._tls = _TlsSettings(
             tls_name=tls_name,
             ca_file=ca_file,
             client_cert_file=client_cert_file,
             client_key_file=client_key_file,
+            client_key_password=client_key_password,
             protocols=_name_list("protocols", protocols),
             ciphers=_name_list("ciphers", ciphers),
             for_login_only=for_login_only,
+            trust_all_certificates=trust_all_certificates,
+            revoked_serials=None if revoked_serials is None else list(revoked_serials),
         )
         return self
 

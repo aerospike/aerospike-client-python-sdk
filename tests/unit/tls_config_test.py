@@ -23,7 +23,7 @@ still connects perfectly well -- against a protocol the caller excluded.
 
 import pytest
 
-from aerospike_sdk import ClusterDefinition
+from aerospike_sdk import ClusterDefinition, cluster_shared
 from aerospike_sdk.exceptions import AerospikeError
 from aerospike_sdk.sync import ClusterDefinition as SyncClusterDefinition
 
@@ -88,6 +88,54 @@ class TestForLoginOnlyIsNotSilentlyDropped:
         assert _config(tls_name="x").for_login_only is False
 
 
+class TestServerCertificateChecksReachTheConfig:
+    """Neither setting can be read back from a built config, so the pass-through
+    is proved by recording what the config constructors receive, and by a
+    negative serial, which only raises if it got as far as PNC."""
+
+    @pytest.fixture
+    def recorded(self, monkeypatch):
+        calls = []
+
+        class Recorder:
+            def __init__(self, *args, **kwargs):
+                calls.append(kwargs)
+
+            @staticmethod
+            def with_client_auth(*args, **kwargs):
+                calls.append(kwargs)
+
+        monkeypatch.setattr(cluster_shared, "TlsConfig", Recorder)
+        return calls
+
+    def test_server_only_config_receives_both(self, recorded):
+        _config(tls_name="x", trust_all_certificates=True, revoked_serials=(7, 2**64))
+        assert recorded[0]["trust_all_certificates"] is True
+        assert recorded[0]["revoked_serials"] == [7, 2**64]
+
+    def test_client_auth_config_receives_all_three(self, recorded):
+        _config(
+            tls_name="x",
+            client_cert_file="/certs/client.pem",
+            client_key_file="/certs/client.key",
+            client_key_password="key-secret",
+            trust_all_certificates=True,
+            revoked_serials=[7],
+        )
+        assert recorded[0]["keyfile_password"] == "key-secret"
+        assert recorded[0]["trust_all_certificates"] is True
+        assert recorded[0]["revoked_serials"] == [7]
+
+    def test_defaults_check_the_chain_and_revoke_nothing(self, recorded):
+        _config(tls_name="x")
+        assert recorded[0]["trust_all_certificates"] is False
+        assert recorded[0]["revoked_serials"] is None
+
+    def test_negative_serial_is_rejected(self):
+        with pytest.raises(ValueError, match="not negative"):
+            _config(tls_name="x", revoked_serials=[-1])
+
+
 class TestClientCertificatePair:
 
     @pytest.mark.parametrize("half", [
@@ -98,6 +146,22 @@ class TestClientCertificatePair:
         """Either file alone would quietly fall back to server-only TLS."""
         with pytest.raises(ValueError, match="client_cert_file and client_key_file"):
             ClusterDefinition("localhost", 4333).with_tls_config(**half)
+
+    def test_key_password_stays_out_of_the_repr(self):
+        """A debug print of the settings must not put the password in a log."""
+        cd = ClusterDefinition("localhost", 4333).with_tls_config(
+            client_cert_file="/certs/client.pem",
+            client_key_file="/certs/client.key",
+            client_key_password="key-secret",
+        )
+        assert "key-secret" not in repr(cd._tls)
+
+    def test_key_password_without_a_key_is_refused(self):
+        """With no key to decrypt, the password would be silently ignored."""
+        with pytest.raises(ValueError, match="client_key_password"):
+            ClusterDefinition("localhost", 4333).with_tls_config(
+                tls_name="x", client_key_password="key-secret",
+            )
 
 
 class TestEmptyRestrictionIsRefused:

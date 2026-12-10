@@ -17,6 +17,7 @@
 
 import os
 import socket
+import ssl
 
 import pytest
 
@@ -349,6 +350,61 @@ class TestTlsTransportOptions:
             host_port, {"protocols": list(TLS_VERSIONS)}, "tls_either",
         )
 
+
+@skip_no_tls
+class TestTlsServerCertificateChecks:
+    """Trust-all and revoked serials against the live server's certificate."""
+
+    @pytest.fixture
+    def host_port(self):
+        return _parse_host_port(_tls_host_env())
+
+    @staticmethod
+    def _server_serial(host_port) -> int:
+        """The serial number of the certificate the TLS node presents."""
+        context = ssl.create_default_context(cafile=TLS_CA)
+        context.check_hostname = False
+        # Test CAs often lack the critical flags strict mode insists on.
+        context.verify_flags &= ~ssl.VERIFY_X509_STRICT
+        with socket.create_connection(host_port, timeout=5) as raw:
+            with context.wrap_socket(raw) as tls:
+                return int(tls.getpeercert()["serialNumber"], 16)
+
+    def _definition(self, host_port, **tls):
+        hostname, port = host_port
+        return (
+            ClusterDefinition(hostname, port)
+            .with_tls_config(tls_name=TLS_NAME, **tls)
+            .with_native_credentials(TLS_USER, TLS_PASS)
+            .using_services_alternate()
+        )
+
+    async def test_trust_all_connects_without_a_ca_file(self, host_port):
+        cluster = await self._definition(host_port, trust_all_certificates=True).connect()
+        try:
+            assert cluster.is_connected
+        finally:
+            await cluster.close()
+
+    async def test_an_unlisted_serial_still_connects(self, host_port):
+        serial = self._server_serial(host_port)
+        cluster = await self._definition(
+            host_port, ca_file=TLS_CA, revoked_serials=[serial + 1],
+        ).connect()
+        try:
+            assert cluster.is_connected
+        finally:
+            await cluster.close()
+
+    async def test_a_revoked_serial_refuses_the_server(self, host_port):
+        """Refused under trust-all too: revocation is not part of the trust check."""
+        serial = self._server_serial(host_port)
+        for tls in ({"ca_file": TLS_CA}, {"trust_all_certificates": True}):
+            with pytest.raises(ConnectionError):
+                cluster = await self._definition(
+                    host_port, revoked_serials=[serial], **tls,
+                ).connect()
+                await cluster.close()
 
 
 @pytest.mark.skipif(

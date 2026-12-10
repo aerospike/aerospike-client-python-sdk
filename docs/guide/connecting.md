@@ -225,6 +225,22 @@ For certificate (PKI) authentication, pass `client_cert_file` and
 `client_key_file` here and call `with_certificate_credentials()`; connect
 refuses PKI without a client certificate.
 
+An encrypted client key (`BEGIN ENCRYPTED PRIVATE KEY`) takes its password as
+`client_key_password`. The key must use PBES2 with AES, keyed by
+PBKDF2-HMAC-SHA-2 or scrypt, which OpenSSL 1.1 and later write by default;
+re-encrypt an older key with `openssl pkcs8 -topk8 -v2 aes-256-cbc`. A missing
+or wrong password, a password for a plain key, or a key keyed by PBKDF2-HMAC-SHA1
+raises `ValueError` at connect; a key under any other unsupported scheme, such as
+3DES, cannot be parsed and fails the connect with `AerospikeError`.
+
+To refuse particular server certificates before they expire, list their serial
+numbers in `revoked_serials=`; a listed certificate fails the connection even
+when it is otherwise valid. For development and testing only,
+`trust_all_certificates=True` accepts a server certificate from any issuer,
+expired or not, so no `ca_file` is needed. The certificate must still carry the
+TLS name and `revoked_serials` still applies, but the server is not
+authenticated, so never use it in production.
+
 TLS for the login exchange only, with cleartext data connections, for trusted
 networks where data-plane encryption is not worth its cost:
 

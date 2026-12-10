@@ -8,7 +8,7 @@
 # URL only when the ref is a full commit hash. L5_SETUP installs rustup with no compiler: the
 # native build installs the one its rust-toolchain.toml pins, so that file must exist at
 # L5_PNC_COMMIT.
-L5_PNC_COMMIT='7c72586c2ec2186c01dae0fee165c9913d44584c'
+L5_PNC_COMMIT='cddb1cf1526df094f1db7a56b216623452a938c3'
 L5_SETUP='sudo dnf install -y -q python3.11 python3.11-pip gcc git && curl -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain none'
 L5_BUILD='source "$HOME/.cargo/env" && python3.11 -m venv .l5-venv && .l5-venv/bin/pip install -q --upgrade pip && .l5-venv/bin/pip install -q "git+https://github.com/aerospike/aerospike-client-python-native@'"$L5_PNC_COMMIT"'" && .l5-venv/bin/pip install -q --no-deps . && .l5-venv/bin/pip install -q "typing_extensions>=4.0.0" "pyyaml>=6.0"'
 L5_DRIVER='.l5-venv/bin/python tests/l5_aws/driver.py'
