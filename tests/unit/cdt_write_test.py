@@ -854,6 +854,20 @@ class TestMapCreateOrder:
         b.add(1)
         assert cap.policies[0].order == MapOrder.UNORDERED
 
+    @pytest.mark.parametrize("nested", [False, True], ids=["bin_level", "nested"])
+    def test_add_order_beats_create_type(self, monkeypatch, nested):
+        b, cap = self._builder(monkeypatch, nested=nested, create_type=MapOrder.UNORDERED)
+        b.add(1, order=MapOrder.KEY_VALUE_ORDERED)
+        assert cap.policies[0].order == MapOrder.KEY_VALUE_ORDERED
+
+    def test_add_persist_index_keeps_default_write_mode(self, monkeypatch):
+        b, cap = self._builder(monkeypatch, nested=False)
+        b.add(1, persist_index=True)
+        p = cap.policies[0]
+        assert p.persist_index is True
+        assert p.order == MapOrder.KEY_ORDERED
+        assert p.raw_flags == int(MapWriteFlags.DEFAULT)
+
     @pytest.mark.parametrize("verb", ["map_upsert_items", "map_insert_items", "map_update_items"])
     def test_bulk_verbs_default_to_key_ordered(self, monkeypatch, verb):
         b, cap = self._builder(monkeypatch, nested=False)

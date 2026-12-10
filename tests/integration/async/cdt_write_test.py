@@ -1664,6 +1664,20 @@ class TestMapCreateOrder:
         assert isinstance(m, SortedMap)
         assert m == {"views": 1}
 
+    async def test_add_order_orders_the_created_map(self, cluster):
+        session = cluster.create_session()
+        k = DS.id(137)
+        await session.delete(k).execute()
+        await (
+            session.upsert(k)
+            .bin("m").on_map_key("views").add(1, order=MapOrder.UNORDERED)
+            .execute()
+        )
+
+        m = await self._map_bin(session, k)
+        assert not isinstance(m, SortedMap)
+        assert m == {"views": 1}
+
     async def test_map_upsert_items_creates_key_ordered_map(self, cluster):
         session = cluster.create_session()
         k = DS.id(132)
