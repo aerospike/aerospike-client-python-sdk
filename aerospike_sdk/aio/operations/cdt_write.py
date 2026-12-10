@@ -652,25 +652,47 @@ class CdtWriteBuilder(_RemoveMixin, CdtReadBuilder[T]):
         self._parent.add_operation(op)  # type: ignore[union-attr]
         return self._parent
 
-    def add(self, value: Any) -> T:
+    def add(
+        self, value: Any,
+        *,
+        order: MapOrder | None = None,
+        persist_index: bool = False,
+    ) -> T:
         """Increment the value at the current CDT path.
 
-        A map this write creates takes the ``create_type`` given to
-        ``on_map_key()``, else ``KEY_ORDERED``.
+        Requires prior ``on_map_key()`` navigation. An absent key starts from
+        zero, so the first ``add`` creates the entry with *value*.
 
         Args:
             value: Numeric value to add.
+            order: Key order for the map when this write creates it. Falls
+                back to the ``create_type`` given to ``on_map_key()``, then
+                to ``KEY_ORDERED``. An existing map keeps its stored order.
+            persist_index: Maintain a persistent index on the map. Applies to
+                top-level maps only; the server ignores it on a nested map.
+
+        Example::
+
+            .bin("counters").on_map_key("views").add(1)
+            .bin("counters").on_map_key("views").add(1, order=MapOrder.UNORDERED)
 
         Returns:
             The parent builder for chaining.
 
         Raises:
             TypeError: If not preceded by ``on_map_key()`` navigation.
+
+        See Also:
+            :meth:`set_to`: Write the value rather than increment it.
+            :meth:`list_increment`: Increment a list element by index.
         """
         if self._add_factory is None:
             raise TypeError("add() requires on_map_key() navigation")
-        order = self._map_order
-        policy = _DEFAULT_MAP_POLICY if order is None else MapPolicy(order, None)
+        policy = _resolve_map_policy(
+            MapWriteFlags.DEFAULT,
+            order=self._map_order if order is None else order,
+            persist_index=persist_index,
+        )
         op = self._add_factory(value, policy)
         self._parent.add_operation(op)  # type: ignore[union-attr]
         return self._parent

@@ -196,6 +196,13 @@ await (
 )
 ```
 
+An absent key starts from zero. `add` takes the same `order` and
+`persist_index` keywords as `set_to`, which apply when the write creates the
+map. It always increments: there is no create-only or update-only form, and so
+no `no_fail` either, since that flag only silences their rejections. To
+increment a list element by index, use the collection-level
+`list_increment(index, value)`.
+
 ### List Operations
 
 ```python
