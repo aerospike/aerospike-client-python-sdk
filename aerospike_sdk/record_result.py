@@ -522,22 +522,25 @@ def batch_records_to_results(
     Raises:
         ValueError: ``keys`` and ``batch_records`` differ in length.
     """
-    # The message and trace share the subcode's per-row detail slot, so a row
-    # without a subcode has neither; skipping their getters keeps successful
-    # rows to one detail lookup. Arguments are positional because a keyword
-    # call takes about 1.5x as long per row.
-    return [
-        RecordResult(
-            key,
-            br.record,
-            rc if (rc := br.result_code) is not None else ResultCode.OK,
-            br.in_doubt,
-            i,
-            None,
-            None,
-            (sc := br.sub_code),
-            None if sc is None else br.server_message,
-            None if sc is None else br.exp_trace,
-        )
-        for i, (key, br) in enumerate(zip(keys, batch_records, strict=True))
-    ]
+    # Rows skip __init__ and store only what differs from the defaults, which
+    # RecordResult.__getattr__ serves for unstored slots. exception is always
+    # stored because is_ok reads it on every row. The message and trace share
+    # the subcode's per-row detail slot, so a row without a subcode has neither.
+    results: list[RecordResult] = []
+    append = results.append
+    for i, (key, br) in enumerate(zip(keys, batch_records, strict=True)):
+        result = _new_result(RecordResult)
+        _set_key(result, key)
+        _set_record(result, br.record)
+        rc = br.result_code
+        _set_result_code(result, _OK if rc is None else rc)
+        _set_index(result, i)
+        _set_exception(result, None)
+        if br.in_doubt:
+            _set_in_doubt(result, True)
+        if (sc := br.sub_code) is not None:
+            _set_sub_code(result, sc)
+            _set_server_message(result, br.server_message)
+            _set_exp_trace(result, br.exp_trace)
+        append(result)
+    return results

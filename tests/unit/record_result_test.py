@@ -27,6 +27,7 @@ from aerospike_sdk import HllConfig
 from aerospike_sdk.record_result import (
     RecordResult,
     _ok_result,
+    _set_udf_result,
     batch_failure_records_to_results,
     batch_records_to_results,
 )
@@ -362,6 +363,33 @@ class TestBatchRecordsToResults:
     def test_key_count_mismatch_raises(self):
         with pytest.raises(ValueError):
             batch_records_to_results([_batch_record()], [_key(1), _key(2)])
+
+    @pytest.mark.parametrize("br", [
+        _batch_record(record=_record()),
+        _batch_record(result_code=None, record=_record()),
+        _batch_record(result_code=ResultCode.KEY_NOT_FOUND_ERROR),
+        _batch_record(result_code=ResultCode.TIMEOUT, in_doubt=True),
+        _batch_record(
+            result_code=ResultCode.OP_NOT_APPLICABLE, sub_code=1,
+            server_message="index out of bounds", exp_trace=object(),
+        ),
+    ], ids=["ok", "unset-code", "not-found", "in-doubt", "detail"])
+    def test_rows_equal_the_full_constructor(self, br):
+        [lean] = _convert([br])
+        full = RecordResult(
+            br.key, br.record, br.result_code or ResultCode.OK, br.in_doubt, 0,
+            None, None, br.sub_code, br.server_message, br.exp_trace,
+        )
+        assert lean == full
+        for field in dataclasses.fields(RecordResult):
+            assert getattr(lean, field.name) is getattr(full, field.name)
+        assert repr(lean) == repr(full)
+
+    def test_udf_result_can_be_stored_later(self):
+        [row] = _convert([_batch_record(record=_record(SUCCESS=3))])
+        _set_udf_result(row, 3)
+        assert row.udf_result == 3
+        assert row.in_doubt is False
 
 
 # ---------------------------------------------------------------------------
