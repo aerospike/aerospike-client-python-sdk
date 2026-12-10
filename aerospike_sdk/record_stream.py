@@ -64,6 +64,41 @@ class _SingleResultIter:
         return r
 
 
+class _ListRows:
+    """Async iterator over rows already in a list.
+
+    A class, not an async generator, for the same reason as
+    :class:`_RecordsetRows`: each row comes back through a completed
+    awaitable instead of a resumed generator frame.
+    """
+
+    __slots__ = ("_rows", "_next")
+
+    def __init__(self, rows: Sequence[RecordResult]) -> None:
+        self._rows = rows
+        self._next = 0
+
+    def __aiter__(self) -> _ListRows:
+        return self
+
+    def __anext__(self) -> Awaitable[RecordResult]:
+        i = self._next
+        rows = self._rows
+        if i < len(rows):
+            self._next = i + 1
+            return _ready_step(rows[i])
+        raise StopAsyncIteration
+
+    def take_rest(self) -> list[RecordResult]:
+        """Return the unread rows as a new list and mark them read."""
+        i, rows = self._next, self._rows
+        self._next = len(rows)
+        return list(rows[i:]) if i else list(rows)
+
+    def close(self) -> None:
+        self._next = len(self._rows)
+
+
 class _RecordsetRows:
     """Async iterator turning a PNC ``Recordset``'s records into OK rows.
 
@@ -183,11 +218,11 @@ class RecordStream:
 
     @classmethod
     def _from_list(cls, results: Sequence[RecordResult]) -> RecordStream:
-        """Wrap an already-materialised list of results (internal plumbing)."""
-        async def _iter() -> AsyncIterator[RecordResult]:
-            for r in results:
-                yield r
-        return cls(_iter())
+        """Wrap an already-materialized list of results (internal plumbing)."""
+        rows = _ListRows(results)
+        inst = cls(rows)
+        inst._closeable = rows
+        return inst
 
     @classmethod
     def chain(cls, streams: Sequence[RecordStream]) -> RecordStream:
@@ -377,7 +412,7 @@ class RecordStream:
         # A query's rows are stepped directly, which spares a call per row.
         # close() reaches that iterator too, so the loop still ends there.
         source = self._source
-        if type(source) is _RecordsetRows and not self._closed:
+        if (type(source) is _RecordsetRows or type(source) is _ListRows) and not self._closed:
             return source
         return self
 
@@ -619,6 +654,9 @@ class RecordStream:
             rows = await stream.collect()
             oks = [r for r in rows if r.is_ok]
         """
+        source = self._source
+        if type(source) is _ListRows:
+            return [] if self._closed else source.take_rest()
         results: list[RecordResult] = []
         async for r in self:
             results.append(r)
