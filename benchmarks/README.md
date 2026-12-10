@@ -51,8 +51,11 @@ python -m benchmarks.benchmark -o I1,S128 -w RU,80,60,30 -d 10 --truncate --load
 # PSDK sync client (delegates to PNC `_blocking` per op, no per-op event loop)
 python -m benchmarks.benchmark --mode sync -w RU,50 --threads 4 -d 10 --truncate --load
 
-# Batch commands (each operation touches 20 keys)
+# Batch reads (each read is one batch command over 20 keys; writes stay single-key)
 python -m benchmarks.benchmark --batch-size 20 -w RU,50 -d 10
+
+# Batch writes too, counting every record as one op
+python -m benchmarks.benchmark --batch-size 20 --batch-writes --batch-count records -w RU,50 -d 10
 
 # TLS cluster with authentication
 python -m benchmarks.benchmark -H host:tls_name:port --tls-ca-file ca.pem -U admin -P admin
@@ -72,7 +75,9 @@ python -m benchmarks.benchmark -H host:tls_name:port --tls-ca-file ca.pem -U adm
 | ``--threads`` | Number of OS threads for sync mode (falls back to ``-z``) |
 | ``-d`` | Duration in seconds |
 | ``-c`` | Stop after this many successful operations |
-| ``--batch-size`` | Keys per batch command (``0`` or ``1`` for single-record) |
+| ``--batch-size`` | RU/RR only: keys per batch read (``0`` or ``1`` for single-record). Writes stay single-key unless ``--batch-writes`` |
+| ``--batch-writes`` | With ``--batch-size``: make writes batch commands too, with fresh bin values per key |
+| ``--batch-count`` | ``calls`` (default): a batch command is one op, failed if any row failed. ``records``: each row is one op |
 | ``--latency`` | ``COLUMNS,SHIFT`` histogram shape |
 | ``--mode`` | ``async`` (default, PSDK), ``async-many`` (PSDK window API — ``get_many``/``put_many``, see ``--many-size``), ``sync`` (PSDK SyncClient), ``pnc-blocking`` (PNC sync direct), ``pnc-async`` (PNC async direct), or ``legacy-sync`` (legacy ``aerospike`` C client) |
 | ``--many-size`` | For ``--mode async-many``: keys per ``get_many``/``put_many`` window (default: 16) |

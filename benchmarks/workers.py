@@ -23,7 +23,7 @@ import random
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor, wait
-from typing import Any, List, Optional, Tuple, Union
+from typing import Any, List, Optional, Sequence, Tuple
 
 from aerospike_native import FastRng, Key, ReadPolicy, WritePolicy, new_client, new_client_blocking
 from aerospike_native import _LocalClient as _PncLocalClient
@@ -35,6 +35,7 @@ from aerospike_sdk.aio.session import Session
 from aerospike_sdk.dataset import DataSet
 from aerospike_sdk.error_strategy import ErrorStrategy
 from aerospike_sdk.exceptions import RecordNotFoundError as _SdkRecordNotFound
+from aerospike_sdk.exceptions import ResultCode
 from aerospike_sdk.exceptions import TimeoutError as AsTimeoutError
 from aerospike_sdk.policy.behavior import Behavior
 from aerospike_sdk.sync.client import SyncClient
@@ -235,17 +236,6 @@ def _classify_exc(exc: BaseException) -> Tuple[bool, bool]:
     return is_timeout, is_err
 
 
-def _make_keys(
-    dataset: DataSet,
-    key_count: int,
-    rng: random.Random,
-    batch_size: int,
-) -> Union[Key, List[Key]]:
-    if batch_size <= 1:
-        return dataset.id(rng.randint(1, key_count))
-    return [dataset.id(kid) for kid in _distinct_ids(rng, key_count, batch_size)]
-
-
 def _distinct_ids(rng: Any, key_count: int, n: int) -> List[int]:
     """``n`` distinct ids in ``[1, key_count]``, drawn with only ``randint``.
 
@@ -277,18 +267,39 @@ class _BenchState:
             return self.insert_seq
 
 
-async def _drain_async(stream: Any, batch: int) -> None:
-    if batch > 1:
-        await stream.collect()
-    else:
-        await stream.first()
+def _batch_outcome(results: Sequence[Any], per_record: bool) -> Tuple[int, int]:
+    """``(successes, errors)`` for the rows of one batch command.
+
+    A not-found row is a success with no record, as a single-key read counts
+    it. Per call (``per_record`` False), one failed row fails the whole batch.
+    """
+    n_err = 0
+    for r in results:
+        if not r.is_ok and r.result_code != ResultCode.KEY_NOT_FOUND_ERROR:
+            n_err += 1
+    if per_record:
+        return len(results) - n_err, n_err
+    return (0, 1) if n_err else (1, 0)
 
 
-def _drain_sync(stream: Any, batch: int) -> None:
-    if batch > 1:
-        stream.collect()
-    else:
-        stream.first()
+def _batch_write_rows(
+    write: Any,
+    dataset: DataSet,
+    kids: Sequence[int],
+    fields: Sequence[BinField],
+    all_bins: bool,
+    rng: Any,
+) -> Any:
+    """A batch write of fresh values for every key, ready to ``execute()``.
+
+    ``write`` is the session verb, ``session.upsert`` or ``session.replace``.
+    The batch writes either every bin or one randomly chosen bin.
+    """
+    chosen = tuple(fields) if all_bins else (fields[pick_bin_index(rng, len(fields))],)
+    rows = write(dataset).bins(*[f.name for f in chosen])
+    for kid in kids:
+        rows.row(kid, *[f.random_value() for f in chosen])
+    return rows
 
 
 async def _one_op_async(
@@ -297,149 +308,56 @@ async def _one_op_async(
     dataset: DataSet,
     fields: List[BinField],
     rng: random.Random,
-    bench: _BenchState,
     decision: List[bool],
-) -> None:
-    keys = _make_keys(dataset, cfg.key_count, rng, cfg.batch_size)
-    bsz = max(1, cfg.batch_size)
+) -> Optional[Tuple[int, int]]:
+    """One RR, RMU, RMI or RMD op (RU and insert use :func:`_build_op_async`).
 
-    if cfg.workload == WorkloadKind.INSERT:
-        decision[0] = False
-        kid = bench.next_insert_key()
-        stream = await session.insert(dataset.id(kid)).put(full_bins(fields)).execute()
-        await _drain_async(stream, bsz)
-        return
-
-    if cfg.workload == WorkloadKind.READ_UPDATE:
-        is_read = rng.randint(1, 100) > (100 - cfg.read_percent)
-        decision[0] = is_read
-        if is_read:
-            if rng.randint(1, 100) <= cfg.read_all_bins_percent:
-                if bsz > 1:
-                    assert isinstance(keys, list)
-                    stream = await session.query(keys).execute(on_error=ErrorStrategy.IN_STREAM)
-                    await _drain_async(stream, bsz)
-                elif cfg.fast_path:
-                    assert isinstance(keys, Key)
-                    await session.get(keys)
-                else:
-                    assert isinstance(keys, Key)
-                    stream = await session.query(keys).execute()
-                    await _drain_async(stream, bsz)
-            else:
-                assert isinstance(keys, Key)
-                bi = pick_bin_index(rng, len(fields))
-                stream = await session.query(keys).bin(fields[bi].name).get().execute()
-                await _drain_async(stream, 1)
-        else:
-            if rng.randint(1, 100) <= cfg.write_all_bins_percent:
-                bins = full_bins(fields)
-            else:
-                bins = single_bin_put(fields, pick_bin_index(rng, len(fields)))
-            if bsz > 1:
-                assert isinstance(keys, list)
-                cur: Any = session.upsert(keys[0]).put(bins)
-                for k in keys[1:]:
-                    cur = cur.upsert(k).put(bins)
-                stream = await cur.execute()
-                await _drain_async(stream, bsz)
-            elif cfg.fast_path:
-                assert isinstance(keys, Key)
-                await session.put(keys, bins)
-            else:
-                assert isinstance(keys, Key)
-                stream = await session.upsert(keys).put(bins).execute()
-                await _drain_async(stream, 1)
-        return
+    Returns ``(successes, errors)`` for a batch command, or None for a
+    single-key op that completed.
+    """
+    kc = cfg.key_count
 
     if cfg.workload == WorkloadKind.READ_REPLACE:
         is_read = rng.randint(1, 100) > (100 - cfg.read_percent)
         decision[0] = is_read
-        if is_read:
-            if bsz > 1:
-                assert isinstance(keys, list)
+        bsz = cfg.batch_size
+        if bsz > 1 and (is_read or cfg.batch_writes):
+            if is_read:
+                keys = [dataset.id(kid) for kid in _distinct_ids(rng, kc, bsz)]
                 stream = await session.query(keys).execute(on_error=ErrorStrategy.IN_STREAM)
             else:
-                assert isinstance(keys, Key)
-                stream = await session.query(keys).execute()
-            await _drain_async(stream, bsz)
-        else:
-            bins = full_bins(fields)
-            if bsz > 1:
-                assert isinstance(keys, list)
-                cur = session.replace_if_exists(keys[0]).put(bins)
-                for k in keys[1:]:
-                    cur = cur.replace_if_exists(k).put(bins)
-                stream = await cur.execute()
-                await _drain_async(stream, bsz)
-            else:
-                assert isinstance(keys, Key)
-                stream = await session.replace_if_exists(keys).put(bins).execute()
-                await _drain_async(stream, 1)
-        return
-
-    if cfg.workload == WorkloadKind.READ_MODIFY_UPDATE:
-        is_read = rng.randint(1, 100) <= 50
-        decision[0] = is_read
+                rows = _batch_write_rows(
+                    session.replace, dataset, _distinct_ids(rng, kc, bsz), fields, True, rng,
+                )
+                stream = await rows.execute()
+            return _batch_outcome(await stream.collect(), cfg.batch_count == "records")
+        key = dataset.id(rng.randint(1, kc))
         if is_read:
-            if bsz > 1:
-                assert isinstance(keys, list)
-                stream = await session.query(keys).execute(on_error=ErrorStrategy.IN_STREAM)
-            else:
-                assert isinstance(keys, Key)
-                stream = await session.query(keys).execute()
-            await _drain_async(stream, bsz)
+            stream = await session.query(key).execute()
         else:
-            bins = single_bin_put(fields, pick_bin_index(rng, len(fields)))
-            if bsz > 1:
-                assert isinstance(keys, list)
-                cur = session.upsert(keys[0]).put(bins)
-                for k in keys[1:]:
-                    cur = cur.upsert(k).put(bins)
-                stream = await cur.execute()
-                await _drain_async(stream, bsz)
-            else:
-                assert isinstance(keys, Key)
-                stream = await session.upsert(keys).put(bins).execute()
-                await _drain_async(stream, 1)
-        return
+            stream = await session.replace(key).put(full_bins(fields)).execute()
+        await stream.first()
+        return None
 
-    int_bin = first_integer_bin(fields)
-    if cfg.workload == WorkloadKind.READ_MODIFY_INCREMENT:
-        is_read = rng.randint(1, 100) <= 50
-        decision[0] = is_read
-        if is_read:
-            if bsz > 1:
-                assert isinstance(keys, list)
-                stream = await session.query(keys).execute(on_error=ErrorStrategy.IN_STREAM)
-            else:
-                assert isinstance(keys, Key)
-                stream = await session.query(keys).execute()
-            await _drain_async(stream, bsz)
-        else:
-            assert isinstance(keys, Key)
-            stream = await session.upsert(keys).add(int_bin, 1).execute()
-            await _drain_async(stream, 1)
-        return
-
-    if cfg.workload == WorkloadKind.READ_MODIFY_DECREMENT:
-        is_read = rng.randint(1, 100) <= 50
-        decision[0] = is_read
-        if is_read:
-            if bsz > 1:
-                assert isinstance(keys, list)
-                stream = await session.query(keys).execute(on_error=ErrorStrategy.IN_STREAM)
-            else:
-                assert isinstance(keys, Key)
-                stream = await session.query(keys).execute()
-            await _drain_async(stream, bsz)
-        else:
-            assert isinstance(keys, Key)
-            stream = await session.upsert(keys).add(int_bin, -1).execute()
-            await _drain_async(stream, 1)
-        return
-
-    raise NotImplementedError(cfg.workload)
+    if cfg.workload not in (
+        WorkloadKind.READ_MODIFY_UPDATE,
+        WorkloadKind.READ_MODIFY_INCREMENT,
+        WorkloadKind.READ_MODIFY_DECREMENT,
+    ):
+        raise NotImplementedError(cfg.workload)
+    key = dataset.id(rng.randint(1, kc))
+    is_read = rng.randint(1, 100) <= 50
+    decision[0] = is_read
+    if is_read:
+        stream = await session.query(key).execute()
+    elif cfg.workload == WorkloadKind.READ_MODIFY_UPDATE:
+        bins = single_bin_put(fields, pick_bin_index(rng, len(fields)))
+        stream = await session.upsert(key).put(bins).execute()
+    else:
+        step = 1 if cfg.workload == WorkloadKind.READ_MODIFY_INCREMENT else -1
+        stream = await session.upsert(key).add(first_integer_bin(fields), step).execute()
+    await stream.first()
+    return None
 
 
 def _build_op_sync(
@@ -496,39 +414,27 @@ def _build_op_sync(
             return _pk_pairs[i % pkn]
         def pick_batch_keys(rng):
             return [pick_key(rng)[0] for _ in range(bsz)]
+        def pick_batch_ids(rng):
+            return [pick_key(rng)[1] for _ in range(bsz)]
     else:
         def pick_key(rng):
             kid = rng.randint(1, kc)
             return (key_from_int(ns_str, set_str, kid), kid)
         def pick_batch_keys(rng):
             return [key_from_int(ns_str, set_str, kid) for kid in _distinct_ids(rng, kc, bsz)]
+        def pick_batch_ids(rng):
+            return _distinct_ids(rng, kc, bsz)
 
     if cfg.workload == WorkloadKind.INSERT:
-        if bsz <= 1:
-            def op(rng):
-                decision[0] = False
-                kid = bench.next_insert_key()
-                key = ds_id(str(kid))
-                bins = {b0_name: kid} if single_bin else full_bins(fields_t)
-                if fp:
-                    session.put(key, bins)
-                    return
-                session.upsert(key).put(bins).execute()
-            return op
-
         def op(rng):
             decision[0] = False
-            keys = [ds_id(str(bench.next_insert_key())) for _ in range(bsz)]
-            bins = full_bins(fields_t)
-            cur = session.upsert(keys[0]).put(bins)
-            for k in keys[1:]:
-                cur = cur.upsert(k).put(bins)
-            stream = cur.execute()
-            results = stream.collect()
-            n_err = sum(
-                1 for r in results if not r.is_ok and not isinstance(r.error, _AsRecordNotFound)
-            )
-            return len(results) - n_err, n_err
+            kid = bench.next_insert_key()
+            key = ds_id(str(kid))
+            bins = {b0_name: kid} if single_bin else full_bins(fields_t)
+            if fp:
+                session.put(key, bins)
+                return
+            session.upsert(key).put(bins).execute()
         return op
 
     if cfg.workload == WorkloadKind.READ_UPDATE:
@@ -586,33 +492,35 @@ def _build_op_sync(
                     session.upsert(key).put(bins).execute()
             return op
 
-        # batch RU
+        # Batch RU: each read is a batch command; each write is single-key
+        # unless --batch-writes makes it a batch too.
+        per_record = cfg.batch_count == "records"
+        batch_writes = cfg.batch_writes
+
         def op(rng):
-            keys = pick_batch_keys(rng)
             if rng.randint(1, 100) > (100 - read_pct):
                 decision[0] = True
-                stream = session.query(keys).execute(on_error=ErrorStrategy.IN_STREAM)
+                stream = session.query(pick_batch_keys(rng)).execute(on_error=ErrorStrategy.IN_STREAM)
+                return _batch_outcome(stream.collect(), per_record)
+            decision[0] = False
+            all_bins = single_bin or rng.randint(1, 100) <= write_all_bins_pct
+            if batch_writes:
+                rows = _batch_write_rows(
+                    session.upsert, dataset, pick_batch_ids(rng), fields_t, all_bins, rng,
+                )
+                return _batch_outcome(rows.execute().collect(), per_record)
+            key, kid = pick_key(rng)
+            if single_bin:
+                bins = {b0_name: kid}
+            elif all_bins:
+                bins = full_bins(fields_t)
             else:
-                decision[0] = False
-                if single_bin:
-                    bins = {b0_name: int(keys[0].user_key)} if hasattr(keys[0], "user_key") else {b0_name: 0}
-                elif rng.randint(1, 100) <= write_all_bins_pct:
-                    bins = full_bins(fields_t)
-                else:
-                    bins = single_bin_put(fields_t, pick_bin_index(rng, field_count))
-                cur = session.upsert(keys[0]).put(bins)
-                for k in keys[1:]:
-                    cur = cur.upsert(k).put(bins)
-                stream = cur.execute()
-            results = stream.collect()
-            n_err = sum(
-                1 for r in results if not r.is_ok and not isinstance(r.error, _AsRecordNotFound)
-            )
-            return len(results) - n_err, n_err
+                bins = single_bin_put(fields_t, pick_bin_index(rng, field_count))
+            session.upsert(key).put(bins).execute()
         return op
 
     def op(rng):
-        _one_op_sync(session, cfg, dataset, fields, rng, bench, decision)
+        return _one_op_sync(session, cfg, dataset, fields, rng, decision)
     return op
 
 
@@ -699,12 +607,16 @@ def _build_op_async(
             return _pk_pairs[i % pkn]
         def pick_batch_keys(rng):
             return [pick_key(rng)[0] for _ in range(bsz)]
+        def pick_batch_ids(rng):
+            return [pick_key(rng)[1] for _ in range(bsz)]
     else:
         def pick_key(rng):
             kid = rng.randint(1, kc)
             return (key_from_int(ns_str, set_str, kid), kid)
         def pick_batch_keys(rng):
             return [key_from_int(ns_str, set_str, kid) for kid in _distinct_ids(rng, kc, bsz)]
+        def pick_batch_ids(rng):
+            return _distinct_ids(rng, kc, bsz)
 
     # Window API (--mode async-many) — usable on any loop the caller drives,
     # including each AsyncPool loop. One op issues a get_many/put_many window of
@@ -738,32 +650,16 @@ def _build_op_async(
         return op
 
     if cfg.workload == WorkloadKind.INSERT:
-        if bsz <= 1:
-            async def op(rng):
-                decision[0] = False
-                kid = bench.next_insert_key()
-                key = ds_id(str(kid))
-                bins = {b0_name: kid} if single_bin else full_bins(fields_t)
-                if fp:
-                    await session.put(key, bins)
-                    return
-                stream = await session.upsert(key).put(bins).execute()
-                await stream.first()
-            return op
-
         async def op(rng):
             decision[0] = False
-            keys = [ds_id(str(bench.next_insert_key())) for _ in range(bsz)]
-            bins = full_bins(fields_t)
-            cur: Any = session.upsert(keys[0]).put(bins)
-            for k in keys[1:]:
-                cur = cur.upsert(k).put(bins)
-            stream = await cur.execute()
-            results = await stream.collect()
-            n_err = sum(
-                1 for r in results if not r.is_ok and not isinstance(r.error, _AsRecordNotFound)
-            )
-            return len(results) - n_err, n_err
+            kid = bench.next_insert_key()
+            key = ds_id(str(kid))
+            bins = {b0_name: kid} if single_bin else full_bins(fields_t)
+            if fp:
+                await session.put(key, bins)
+                return
+            stream = await session.upsert(key).put(bins).execute()
+            await stream.first()
         return op
 
     if cfg.workload == WorkloadKind.READ_UPDATE:
@@ -823,33 +719,41 @@ def _build_op_async(
                     await stream.first()
             return op
 
-        # batch RU
+        # Batch RU: each read is a batch command; each write is single-key
+        # unless --batch-writes makes it a batch too.
+        per_record = cfg.batch_count == "records"
+        batch_writes = cfg.batch_writes
+
         async def op(rng):
-            keys = pick_batch_keys(rng)
             if rng.randint(1, 100) > (100 - read_pct):
                 decision[0] = True
-                stream = await session.query(keys).execute(on_error=ErrorStrategy.IN_STREAM)
+                stream = await session.query(pick_batch_keys(rng)).execute(
+                    on_error=ErrorStrategy.IN_STREAM,
+                )
+                return _batch_outcome(await stream.collect(), per_record)
+            decision[0] = False
+            all_bins = single_bin or rng.randint(1, 100) <= write_all_bins_pct
+            if batch_writes:
+                rows = _batch_write_rows(
+                    session.upsert, dataset, pick_batch_ids(rng), fields_t, all_bins, rng,
+                )
+                stream = await rows.execute()
+                return _batch_outcome(await stream.collect(), per_record)
+            key, kid = pick_key(rng)
+            if single_bin:
+                bins = {b0_name: kid}
+            elif all_bins:
+                bins = full_bins(fields_t)
             else:
-                decision[0] = False
-                if single_bin:
-                    bins = {b0_name: int(keys[0].user_key)} if hasattr(keys[0], "user_key") else {b0_name: 0}
-                elif rng.randint(1, 100) <= write_all_bins_pct:
-                    bins = full_bins(fields_t)
-                else:
-                    bins = single_bin_put(fields_t, pick_bin_index(rng, field_count))
-                cur: Any = session.upsert(keys[0]).put(bins)
-                for k in keys[1:]:
-                    cur = cur.upsert(k).put(bins)
-                stream = await cur.execute()
-            results = await stream.collect()
-            n_err = sum(
-                1 for r in results if not r.is_ok and not isinstance(r.error, _AsRecordNotFound)
-            )
-            return len(results) - n_err, n_err
+                bins = single_bin_put(fields_t, pick_bin_index(rng, field_count))
+            stream = await session.upsert(key).put(bins).execute()
+            await stream.first()
         return op
 
+    fields_l = list(fields_t)
+
     async def op(rng):
-        await _one_op_async(session, cfg, dataset, list(fields_t), rng, bench, decision)
+        return await _one_op_async(session, cfg, dataset, fields_l, rng, decision)
     return op
 
 
@@ -859,149 +763,52 @@ def _one_op_sync(
     dataset: DataSet,
     fields: List[BinField],
     rng: random.Random,
-    bench: _BenchState,
     decision: List[bool],
-) -> None:
-    keys = _make_keys(dataset, cfg.key_count, rng, cfg.batch_size)
-    bsz = max(1, cfg.batch_size)
-
-    if cfg.workload == WorkloadKind.INSERT:
-        decision[0] = False
-        kid = bench.next_insert_key()
-        stream = session.insert(dataset.id(kid)).put(full_bins(fields)).execute()
-        _drain_sync(stream, bsz)
-        return
-
-    if cfg.workload == WorkloadKind.READ_UPDATE:
-        is_read = rng.randint(1, 100) > (100 - cfg.read_percent)
-        decision[0] = is_read
-        if is_read:
-            if rng.randint(1, 100) <= cfg.read_all_bins_percent:
-                if bsz > 1:
-                    assert isinstance(keys, list)
-                    stream = session.query(keys).execute(on_error=ErrorStrategy.IN_STREAM)
-                    _drain_sync(stream, bsz)
-                elif cfg.fast_path:
-                    assert isinstance(keys, Key)
-                    session.get(keys)
-                else:
-                    assert isinstance(keys, Key)
-                    stream = session.query(keys).execute()
-                    _drain_sync(stream, bsz)
-            else:
-                assert isinstance(keys, Key)
-                bi = pick_bin_index(rng, len(fields))
-                stream = session.query(keys).bin(fields[bi].name).get().execute()
-                _drain_sync(stream, 1)
-        else:
-            if rng.randint(1, 100) <= cfg.write_all_bins_percent:
-                bins = full_bins(fields)
-            else:
-                bins = single_bin_put(fields, pick_bin_index(rng, len(fields)))
-            if bsz > 1:
-                assert isinstance(keys, list)
-                cur: Any = session.upsert(keys[0]).put(bins)
-                for k in keys[1:]:
-                    cur = cur.upsert(k).put(bins)
-                stream = cur.execute()
-                _drain_sync(stream, bsz)
-            elif cfg.fast_path:
-                assert isinstance(keys, Key)
-                session.put(keys, bins)
-            else:
-                assert isinstance(keys, Key)
-                stream = session.upsert(keys).put(bins).execute()
-                _drain_sync(stream, 1)
-        return
+) -> Optional[Tuple[int, int]]:
+    """Sync twin of :func:`_one_op_async`."""
+    kc = cfg.key_count
 
     if cfg.workload == WorkloadKind.READ_REPLACE:
         is_read = rng.randint(1, 100) > (100 - cfg.read_percent)
         decision[0] = is_read
-        if is_read:
-            if bsz > 1:
-                assert isinstance(keys, list)
+        bsz = cfg.batch_size
+        if bsz > 1 and (is_read or cfg.batch_writes):
+            if is_read:
+                keys = [dataset.id(kid) for kid in _distinct_ids(rng, kc, bsz)]
                 stream = session.query(keys).execute(on_error=ErrorStrategy.IN_STREAM)
             else:
-                assert isinstance(keys, Key)
-                stream = session.query(keys).execute()
-            _drain_sync(stream, bsz)
-        else:
-            bins = full_bins(fields)
-            if bsz > 1:
-                assert isinstance(keys, list)
-                cur = session.replace_if_exists(keys[0]).put(bins)
-                for k in keys[1:]:
-                    cur = cur.replace_if_exists(k).put(bins)
-                stream = cur.execute()
-                _drain_sync(stream, bsz)
-            else:
-                assert isinstance(keys, Key)
-                stream = session.replace_if_exists(keys).put(bins).execute()
-                _drain_sync(stream, 1)
-        return
-
-    if cfg.workload == WorkloadKind.READ_MODIFY_UPDATE:
-        is_read = rng.randint(1, 100) <= 50
-        decision[0] = is_read
+                rows = _batch_write_rows(
+                    session.replace, dataset, _distinct_ids(rng, kc, bsz), fields, True, rng,
+                )
+                stream = rows.execute()
+            return _batch_outcome(stream.collect(), cfg.batch_count == "records")
+        key = dataset.id(rng.randint(1, kc))
         if is_read:
-            if bsz > 1:
-                assert isinstance(keys, list)
-                stream = session.query(keys).execute(on_error=ErrorStrategy.IN_STREAM)
-            else:
-                assert isinstance(keys, Key)
-                stream = session.query(keys).execute()
-            _drain_sync(stream, bsz)
+            stream = session.query(key).execute()
         else:
-            bins = single_bin_put(fields, pick_bin_index(rng, len(fields)))
-            if bsz > 1:
-                assert isinstance(keys, list)
-                cur = session.upsert(keys[0]).put(bins)
-                for k in keys[1:]:
-                    cur = cur.upsert(k).put(bins)
-                stream = cur.execute()
-                _drain_sync(stream, bsz)
-            else:
-                assert isinstance(keys, Key)
-                stream = session.upsert(keys).put(bins).execute()
-                _drain_sync(stream, 1)
-        return
+            stream = session.replace(key).put(full_bins(fields)).execute()
+        stream.first()
+        return None
 
-    int_bin = first_integer_bin(fields)
-    if cfg.workload == WorkloadKind.READ_MODIFY_INCREMENT:
-        is_read = rng.randint(1, 100) <= 50
-        decision[0] = is_read
-        if is_read:
-            if bsz > 1:
-                assert isinstance(keys, list)
-                stream = session.query(keys).execute(on_error=ErrorStrategy.IN_STREAM)
-            else:
-                assert isinstance(keys, Key)
-                stream = session.query(keys).execute()
-            _drain_sync(stream, bsz)
-        else:
-            assert isinstance(keys, Key)
-            stream = session.upsert(keys).add(int_bin, 1).execute()
-            _drain_sync(stream, 1)
-        return
-
-    if cfg.workload == WorkloadKind.READ_MODIFY_DECREMENT:
-        is_read = rng.randint(1, 100) <= 50
-        decision[0] = is_read
-        if is_read:
-            if bsz > 1:
-                assert isinstance(keys, list)
-                stream = session.query(keys).execute(on_error=ErrorStrategy.IN_STREAM)
-            else:
-                assert isinstance(keys, Key)
-                stream = session.query(keys).execute()
-            _drain_sync(stream, bsz)
-        else:
-            assert isinstance(keys, Key)
-            stream = session.upsert(keys).add(int_bin, -1).execute()
-            _drain_sync(stream, 1)
-        return
-
-    raise NotImplementedError(cfg.workload)
+    if cfg.workload not in (
+        WorkloadKind.READ_MODIFY_UPDATE,
+        WorkloadKind.READ_MODIFY_INCREMENT,
+        WorkloadKind.READ_MODIFY_DECREMENT,
+    ):
+        raise NotImplementedError(cfg.workload)
+    key = dataset.id(rng.randint(1, kc))
+    is_read = rng.randint(1, 100) <= 50
+    decision[0] = is_read
+    if is_read:
+        stream = session.query(key).execute()
+    elif cfg.workload == WorkloadKind.READ_MODIFY_UPDATE:
+        bins = single_bin_put(fields, pick_bin_index(rng, len(fields)))
+        stream = session.upsert(key).put(bins).execute()
+    else:
+        step = 1 if cfg.workload == WorkloadKind.READ_MODIFY_INCREMENT else -1
+        stream = session.upsert(key).add(first_integer_bin(fields), step).execute()
+    stream.first()
+    return None
 
 
 async def run_async(
@@ -1192,7 +999,7 @@ async def run_async_pool(
 
     Each of the ``cfg.pool_loops`` event loops gets ``cfg.async_tasks``
     concurrent workers, so total concurrency = ``pool_loops × async_tasks``.
-    The per-op work (``_one_op_async``) is identical to the single-client
+    The per-op work (``_build_op_async``) is identical to the single-client
     path, making the two modes directly comparable.
     """
     if cfg.workload in (

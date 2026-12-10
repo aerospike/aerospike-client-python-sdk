@@ -16,18 +16,23 @@
 from __future__ import annotations
 
 import argparse
+import random
+from types import SimpleNamespace
 
 import pytest
 
+from aerospike_sdk.exceptions import ResultCode
 from benchmarks.config import (
     WorkloadKind,
     build_arg_parser,
     config_from_args,
+    describe_batch,
     parse_latency_arg,
     parse_workload_arg,
 )
 from benchmarks.record_spec import first_integer_bin, parse_bin_spec
 from benchmarks.stats import latency_column_labels, latency_threshold_ms
+from benchmarks.workers import _batch_outcome, _batch_write_rows
 from benchmarks._env import client_policy_from_config, cluster_def_from_config
 
 
@@ -123,10 +128,72 @@ def test_services_alternate_agrees_across_bench_client_paths(
 def test_conn_pools_per_node_reaches_the_pool_path() -> None:
     """``--conn-pools-per-node`` must land on the pool path too.
 
-    It only reached the direct-client policy before, so tuning it while
-    benchmarking an AsyncPool silently measured nothing.
+    If only the direct-client policy saw it, tuning it while benchmarking an
+    AsyncPool would silently measure nothing.
     """
 
     cfg = _cfg_for(["--conn-pools-per-node", "8"])
     assert client_policy_from_config(cfg).conn_pools_per_node == 8
     assert cluster_def_from_config(cfg)._get_policy(None).conn_pools_per_node == 8
+
+
+@pytest.mark.parametrize("argv", [
+    ["-w", "RMU", "--batch-size", "64"],
+    ["-w", "I", "--batch-size", "64"],
+    ["--batch-writes"],
+])
+def test_batch_flags_rejected_outside_batch_read_workloads(argv: list[str]) -> None:
+    with pytest.raises(SystemExit):
+        _cfg_for(argv)
+
+
+def test_describe_batch() -> None:
+    assert describe_batch(_cfg_for(["-w", "RU,50"])) is None
+    assert describe_batch(_cfg_for(["-w", "RR,50", "--batch-size", "64"])) == (
+        "Batch: 64 keys per read; writes single-key; TPS counts one op per batch call."
+    )
+    line = describe_batch(_cfg_for([
+        "--batch-size", "8", "--batch-writes", "--batch-count", "records",
+    ]))
+    assert line == "Batch: 8 keys per read; writes batched; TPS counts one op per record."
+
+
+def _row(code: ResultCode) -> SimpleNamespace:
+    return SimpleNamespace(is_ok=code == ResultCode.OK, result_code=code)
+
+
+def test_batch_outcome_counts_calls_and_records() -> None:
+    clean = [_row(ResultCode.OK), _row(ResultCode.KEY_NOT_FOUND_ERROR)]
+    failed = [*clean, _row(ResultCode.TIMEOUT)]
+
+    assert _batch_outcome(clean, per_record=False) == (1, 0)
+    assert _batch_outcome(failed, per_record=False) == (0, 1)
+    assert _batch_outcome(clean, per_record=True) == (2, 0)
+    assert _batch_outcome(failed, per_record=True) == (2, 1)
+
+
+class _RowsRecorder:
+    def __init__(self, dataset: object) -> None:
+        self.dataset = dataset
+        self.names: tuple[str, ...] = ()
+        self.rows: list[tuple] = []
+
+    def bins(self, *names: str) -> "_RowsRecorder":
+        self.names = names
+        return self
+
+    def row(self, kid: int, *values: object) -> "_RowsRecorder":
+        self.rows.append((kid, *values))
+        return self
+
+
+@pytest.mark.parametrize("all_bins,width", [(True, 3), (False, 1)])
+def test_batch_write_rows_gives_every_key_its_own_values(all_bins: bool, width: int) -> None:
+    fields = parse_bin_spec("S16,S16,S16")
+    rows = _batch_write_rows(_RowsRecorder, "ds", [5, 9], fields, all_bins, random.Random(1))
+
+    assert rows.dataset == "ds"
+    assert len(rows.names) == width
+    assert [r[0] for r in rows.rows] == [5, 9]
+    assert all(len(r) == width + 1 for r in rows.rows)
+    assert rows.rows[0][1:] != rows.rows[1][1:]
