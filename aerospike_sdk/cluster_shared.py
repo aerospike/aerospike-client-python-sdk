@@ -44,7 +44,11 @@ from aerospike_native import (
 from aerospike_native import Host as PncHost
 
 from aerospike_sdk import capabilities
-from aerospike_sdk.exceptions import AerospikeError, PncAerospikeError, _convert_pnc_exception
+from aerospike_sdk.exceptions import (
+    InvalidArgumentError,
+    PncAerospikeError,
+    _convert_pnc_exception,
+)
 from aerospike_sdk.metrics import MetricsPolicy, MetricsSnapshot
 from aerospike_sdk.metrics.export import MetricsExporterType, export_mode
 from aerospike_sdk.metrics.policy import _policy_from_settings
@@ -721,15 +725,14 @@ class ClusterDefinitionBase:
 
         The provider's hosts combine with the ones this definition was created
         with, per *merge_policy*; create the definition with ``hosts=[]`` to
-        rely on the provider alone. A refresh that fails or returns nothing
-        keeps the last good set, so a discovery outage never empties a running
-        client's seeds. When the provider fails at connect and no seed is left
-        to try, ``connect()`` raises
-        :class:`~aerospike_sdk.exceptions.SeedDiscoveryError`. Each call
-        replaces any earlier discovery settings on
-        this definition; a ``system.<cluster>.discovery`` block in the SDK
-        config file layers over them field by field. See the
-        :doc:`/guide/discovery` guide.
+        rely on the provider alone. A refresh that fails keeps the last good
+        set, so a provider error never empties a running client's seeds; one
+        that returns no host is merged like any other answer. When the
+        provider fails at connect and no seed is left to try, ``connect()``
+        raises :class:`~aerospike_sdk.exceptions.SeedDiscoveryError`. Each call
+        replaces any earlier discovery settings on this definition; a
+        ``system.<cluster>.discovery`` block in the SDK config file layers
+        over them field by field. See the :doc:`/guide/discovery` guide.
 
         Args:
             provider: A :class:`~aerospike_native.StaticSeedCandidateProvider`,
@@ -740,9 +743,10 @@ class ClusterDefinitionBase:
             merge_policy: How the provider's hosts combine with this
                 definition's. ``MERGE`` (the default) tries this definition's
                 first, then the provider's; ``REPLACE`` lets each refresh
-                replace the list after connect; ``DISCOVERY_ONLY`` uses the
-                provider's alone, falling back to this definition's whenever
-                the provider returns none.
+                replace the list after connect, so a refresh that returns no
+                host leaves no seed until a later one does;
+                ``DISCOVERY_ONLY`` uses the provider's alone, falling back to
+                this definition's whenever the provider returns none.
             execution_mode: Where periodic refreshes run (see
                 :class:`DiscoveryExecutionMode`): ``THREAD`` (the default), a
                 background task apart from the cluster tend, or ``TEND``, the
@@ -762,7 +766,7 @@ class ClusterDefinitionBase:
             This ClusterDefinition for method chaining.
 
         Raises:
-            AerospikeError: With ``PARAMETER_ERROR``, if *execution_mode* is
+            InvalidArgumentError: With ``PARAMETER_ERROR``, if *execution_mode* is
                 a mode *provider* does not run in.
             TypeError: If *provider* is not a seed candidate provider.
             ValueError: If a duration is not positive.
@@ -1472,7 +1476,7 @@ class ClusterBase(Generic[_S, _TS, _N]):
             method: The public method being refused, for the message.
 
         Raises:
-            AerospikeError: With ``PARAMETER_ERROR`` when the switch is owned
+            InvalidArgumentError: With ``PARAMETER_ERROR`` when the switch is owned
                 by the configuration file.
         """
         client = self._sdk_client
@@ -1481,7 +1485,7 @@ class ClusterBase(Generic[_S, _TS, _N]):
         metrics = getattr(getattr(client, "_sdk_settings", None), "metrics", None)
         if metrics is None or metrics.enabled is None:
             return
-        raise AerospikeError(
+        raise InvalidArgumentError(
             f"Metrics cannot be switched with {method}() while the configuration file "
             f"sets metrics.enabled ({'true' if metrics.enabled else 'false'}); "
             "change the file instead.",

@@ -193,8 +193,35 @@ class TestRegularExpressions:
     def test_placeholder_beside_a_regular_expression_binds(self, template, bound):
         assert PreparedAel(template).bind(n=7) == bound
 
+    @pytest.mark.parametrize(
+        ("template", "bound"),
+        [
+            (
+                "$.s.regexReplace(pattern: /x?a/g, replace: ?r)",
+                "$.s.regexReplace(pattern: /x?a/g, replace: 'z')",
+            ),
+            ("regexCompare(/x?a/, ?r)", "regexCompare(/x?a/, 'z')"),
+            ("f(?r, /x?a/)", "f('z', /x?a/)"),
+            ("$.s =~ /[/]x?a/ and $.t == ?r", "$.s =~ /[/]x?a/ and $.t == 'z'"),
+        ],
+    )
+    def test_regular_expression_as_an_argument(self, template, bound):
+        assert PreparedAel(template).bind(r="z") == bound
+
     def test_division_is_not_a_regular_expression(self):
         assert PreparedAel("$.a / ?d > 1 and $.b / ?d < 9").bind(d=2) == "$.a / 2 > 1 and $.b / 2 < 9"
+
+    @pytest.mark.parametrize(
+        "template",
+        [
+            "($.a + 1) / ?d",
+            "$.l.[0] / ?d",
+            "$.a /* half */ / ?d",
+            "?d / ?d",
+        ],
+    )
+    def test_slash_after_an_operand_is_division(self, template):
+        assert "?" not in PreparedAel(template).bind(d=2)
 
     def test_slash_star_after_the_match_operator_opens_a_pattern_not_a_comment(self):
         template = PreparedAel("$.v:STRING =~ /*x?y/ and $.n == ?n")

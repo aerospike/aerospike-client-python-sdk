@@ -24,18 +24,34 @@ from decimal import Decimal
 from typing import Any
 
 # One alternation, tried left to right: a quoted literal (backslash escapes
-# honored), a block comment, a regular expression after ``=~``, a placeholder
-# (group 1), or a ``?`` followed by a digit (group 2), which is refused. A
-# value substituted inside a literal or a comment would land outside its own
-# quotes, so those spans are skipped rather than searched; a regular
-# expression is skipped because ``?`` is its own syntax there (``ab?c``,
-# ``(?i)``) and a quote inside one does not open a literal.
+# honored), the opening slash of a regular expression after ``=~``, a block
+# comment, any other slash, a placeholder, or a ``?`` followed by a digit,
+# which is refused. A value substituted inside a literal or a comment would
+# land outside its own quotes, so those spans are skipped rather than
+# searched; a regular expression is skipped because ``?`` is its own syntax
+# there (``ab?c``, ``(?i)``) and a quote inside one does not open a literal.
+# After ``=~`` a slash always opens a regular expression, even ``/*``.
 _TOKEN = re.compile(
-    r"""'(?:[^'\\]|\\.)*'?|"(?:[^"\\]|\\.)*"?|/\*.*?(?:\*/|\Z)"""
-    r"""|=~\s*/(?:[^/\\]|\\.)*/?"""
-    r"""|\?([A-Za-z_][A-Za-z0-9_]*)|(\?[0-9]+)""",
+    r"""(?P<quoted>'(?:[^'\\]|\\.)*'?|"(?:[^"\\]|\\.)*"?)"""
+    r"""|(?P<match>=~\s*/)"""
+    r"""|(?P<comment>/\*.*?(?:\*/|\Z))"""
+    r"""|(?P<slash>/)"""
+    r"""|\?(?P<name>[A-Za-z_][A-Za-z0-9_]*)|(?P<digits>\?[0-9]+)""",
     re.DOTALL,
 )
+
+# The rest of a regular expression after its opening slash, through the
+# closing one. A slash inside a character class (``[/]``) does not close it.
+_REGEX_REST = re.compile(r"(?:[^/\\\[]|\\.|\[(?:[^\]\\]|\\.)*\]?)*/?", re.DOTALL)
+
+# A slash after one of these is division, since the character can end an
+# operand; after anything else (``(``, ``,``, ``pattern:``) it opens a regular
+# expression.
+_OPERAND_END = frozenset("_@)]}'\"")
+
+
+def _ends_operand(char: str) -> bool:
+    return char.isalnum() or char in _OPERAND_END
 
 _WORD = re.compile(r"\w+")
 
@@ -140,9 +156,9 @@ class PreparedAel:
     A name is an ASCII letter or underscore followed by letters, digits or
     underscores, and is case-sensitive. A name may repeat. Text inside a
     quoted literal, a ``/* ... */`` comment or a regular expression
-    (``=~ /ab?c/``) in the template is never treated as a placeholder: a
-    bound value brings its own quotes, so write ``$.name == ?name``, not
-    ``$.name == '?name'``.
+    (``=~ /ab?c/``, ``pattern: /ab?c/``) in the template is never treated as
+    a placeholder: a bound value brings its own quotes, so write
+    ``$.name == ?name``, not ``$.name == '?name'``.
 
     The template is scanned once, here; reuse one instance across calls.
 
@@ -183,12 +199,28 @@ class PreparedAel:
         parts: list[str] = []
         names: list[str] = []
         last = 0
-        for match in _TOKEN.finditer(template):
-            name = match.group(1)
-            if name is not None:
-                following = template[match.end():match.end() + 1]
+        pos = 0
+        # The last character outside whitespace and comments, which tells a
+        # regular expression from division.
+        previous = ""
+        while (match := _TOKEN.search(template, pos)) is not None:
+            gap = template[pos:match.start()].rstrip()
+            if gap:
+                previous = gap[-1]
+            pos = match.end()
+            kind = match.lastgroup
+            if kind == "quoted":
+                previous = "'"
+            elif kind == "match" or (kind == "slash" and not _ends_operand(previous)):
+                pos = _REGEX_REST.match(template, pos).end()
+                previous = "/"
+            elif kind == "slash":
+                previous = "/"
+            elif kind == "name":
+                name = match.group("name")
+                following = template[pos:pos + 1]
                 if following.isalnum() and not following.isascii():
-                    rest = _WORD.match(template, match.end()).group()
+                    rest = _WORD.match(template, pos).group()
                     raise ValueError(
                         "placeholder names are ASCII letters, digits and "
                         f"underscores; got ?{name}{rest} in AEL template "
@@ -197,11 +229,12 @@ class PreparedAel:
                 parts.append(template[last:match.start()].replace("%", "%%"))
                 parts.append(f"%({name})s")
                 names.append(name)
-                last = match.end()
-            elif match.group(2) is not None:
+                last = pos
+                previous = "0"
+            elif kind == "digits":
                 raise ValueError(
                     "placeholders are named, like ?min_age; got "
-                    f"{match.group(2)} in AEL template {template!r}",
+                    f"{match.group('digits')} in AEL template {template!r}",
                 )
         parts.append(template[last:].replace("%", "%%"))
         self._template = template

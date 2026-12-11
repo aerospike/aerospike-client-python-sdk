@@ -233,7 +233,7 @@ class SystemSettings:
         deliberately not applied; it is read at operation time.
 
         Raises:
-            AerospikeError: With ``PARAMETER_ERROR``, if the discovery
+            InvalidArgumentError: With ``PARAMETER_ERROR``, if the discovery
                 execution mode is one its provider does not run in.
         """
         self.discovery.apply_to(policy)

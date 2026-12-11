@@ -167,6 +167,16 @@ class TestParseBehaviors:
         assert all_scope.replica is None
         assert all_scope.send_key is True
 
+    def test_enum_value_in_any_case(self):
+        specs = loader.parse_behaviors(
+            "behaviors:\n  b:\n    all_operations:\n"
+            "      replica_order: sequence\n"
+            "      migration_read_consistency: One\n"
+        )
+        all_scope = specs["b"].patches[Scope.ALL]
+        assert all_scope.replica == Replica.SEQUENCE
+        assert all_scope.read_mode_ap == ReadModeAP.ONE
+
     def test_attempts_below_one_skipped(self):
         specs = loader.parse_behaviors(
             "behaviors:\n  b:\n    all_operations:\n"

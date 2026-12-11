@@ -1,7 +1,9 @@
 # TaskStatus
 
 The state a server-side task reports through `query_status` on
-{class}`~aerospike_sdk.RegisterTask` and {class}`~aerospike_sdk.UdfRemoveTask`.
+{class}`~aerospike_sdk.RegisterTask`, {class}`~aerospike_sdk.UdfRemoveTask`,
+{class}`~aerospike_sdk.IndexTask`, {class}`~aerospike_sdk.DropIndexTask` and
+{class}`~aerospike_sdk.ExecuteTask`.
 
 | Member | Meaning |
 |--------|---------|

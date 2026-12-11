@@ -21,7 +21,10 @@ The primary API. All operations are `async`/`await`.
 | [`StringOperation`](string-builder.md) | Server-side string operation factory + flag types |
 | [Operation builders](operations.md) | `MapOperation`, `ListOperation` and the other factories for `add_operation()`, with their policy and flag types |
 | [`IndexBuilder`](index-builder.md) | Create and drop secondary indexes |
+| [`IndexTask`](index-task.md) | Handle returned by index creation; wait until the index is built |
+| [`DropIndexTask`](drop-index-task.md) | Handle returned by dropping an index; wait for cluster-wide completion |
 | [`BackgroundTaskSession`](background.md) | Server-side background jobs (update, delete, touch, UDF) |
+| [`ExecuteTask`](execute-task.md) | Handle returned by a background job; wait for cluster-wide completion |
 | [`UdfFunctionBuilder`](udf.md) | Foreground UDF execution |
 | [`RegisterTask`](register-task.md) | Handle returned by UDF registration; wait for cluster-wide completion |
 | [`UdfRemoveTask`](udf-remove-task.md) | Handle returned by UDF removal; wait for cluster-wide completion |
@@ -106,7 +109,10 @@ cdt-write
 string-builder
 operations
 index-builder
+index-task
+drop-index-task
 background
+execute-task
 udf
 register-task
 udf-remove-task

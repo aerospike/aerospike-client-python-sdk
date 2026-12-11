@@ -75,7 +75,7 @@ class BackgroundTaskSession:
 
     From :meth:`~aerospike_sdk.aio.session.Session.background_task`. Each
     method returns a builder to add filters, bin operations or UDF arguments,
-    then ``await ...execute()`` for a server :class:`~aerospike_native.ExecuteTask`.
+    then ``await ...execute()`` for a server :class:`~aerospike_sdk.ExecuteTask`.
 
     Example::
 
@@ -563,7 +563,7 @@ class BackgroundOperationBuilder(_BackgroundOperationBuilderBase):
     )
 
     async def execute(self) -> ExecuteTask:
-        """Start the server job and return an :class:`~aerospike_native.ExecuteTask`.
+        """Start the server job and return an :class:`~aerospike_sdk.ExecuteTask`.
 
         Raises:
             ValueError: For update without bin operations.

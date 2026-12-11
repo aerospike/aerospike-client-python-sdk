@@ -493,9 +493,10 @@ def _convert(raw: object, converter: object, disk_key: str) -> object:
             raise ValueError(f"{disk_key} must be an integer, got {raw!r}")
         return raw
     if isinstance(converter, type):
-        # Enum-valued field: the YAML value names a member (e.g. SEQUENCE).
+        # Enum-valued field: the YAML value names a member in any case
+        # (SEQUENCE or sequence).
         if isinstance(raw, str) and not raw.startswith("_"):
-            member = getattr(converter, raw, None)
+            member = getattr(converter, raw.upper(), None)
             if member is not None:
                 return member
         raise ValueError(f"{disk_key} must name a {converter.__name__} value, got {raw!r}")

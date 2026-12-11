@@ -396,7 +396,7 @@ class Session(
         create a set index.
 
         Returns:
-            An :class:`~aerospike_native.IndexTask`; call
+            An :class:`~aerospike_sdk.IndexTask`; call
             ``wait_till_complete_blocking()`` before querying through the index.
 
         See Also:

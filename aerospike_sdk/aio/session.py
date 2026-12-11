@@ -879,7 +879,7 @@ class Session(
                 is indexed; mutually exclusive with ``bin_name``.
 
         Returns:
-            An :class:`~aerospike_native.IndexTask`; await
+            An :class:`~aerospike_sdk.IndexTask`; await
             ``wait_till_complete()`` before querying through the index.
 
         Raises:
@@ -915,7 +915,7 @@ class Session(
             index_name: Name the index was created with.
 
         Returns:
-            A :class:`~aerospike_native.DropIndexTask`; await
+            A :class:`~aerospike_sdk.DropIndexTask`; await
             ``wait_till_complete()`` until every node has removed it.
 
         Raises:
