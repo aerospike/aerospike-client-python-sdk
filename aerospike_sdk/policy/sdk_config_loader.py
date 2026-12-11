@@ -232,9 +232,9 @@ _DISCOVERY_PROVIDER_KEYS = frozenset({"provider", "dns", "aws"})
 _DISCOVERY_KEYS: _KeyMap = {
     "merge_policy": ("merge_policy", _MERGE_POLICIES),
     "execution_mode": ("execution_mode", "execution_mode"),
-    "refresh_interval_ms": ("refresh_interval", "millis"),
-    "refresh_timeout_ms": ("refresh_timeout", "millis"),
-    "tend_refresh_deadline_ms": ("tend_refresh_deadline", "millis"),
+    "refresh_interval": ("refresh_interval", "positive_duration"),
+    "refresh_timeout": ("refresh_timeout", "positive_duration"),
+    "tend_refresh_deadline": ("tend_refresh_deadline", "positive_duration"),
 }
 _TRANSLATOR_KEYS = frozenset({"provider", "static_map", "port_map"})
 _TRANSLATION_KEYS: _KeyMap = {
@@ -245,7 +245,7 @@ _DNS_KEYS: _KeyMap = {
     "record_type": ("record_type", _DNS_RECORD_TYPES),
     "port": ("port", "port"),
     "tls_name": ("tls_name", str),
-    "timeout_ms": ("timeout", "positive"),
+    "timeout": ("timeout", "duration_ms"),
     "servers": ("servers", "strings"),
 }
 _AWS_KEYS: _KeyMap = {
@@ -254,7 +254,7 @@ _AWS_KEYS: _KeyMap = {
     "address_field": ("address_field", _AWS_ADDRESS_FIELDS),
     "port": ("port", "port"),
     "tls_name": ("tls_name", str),
-    "timeout_ms": ("timeout", "positive"),
+    "timeout": ("timeout", "duration_ms"),
     "endpoint": ("endpoint", str),
 }
 _SEED_PROVIDERS = ("static", "dns", "aws-tags")
@@ -447,15 +447,23 @@ def _convert(raw: object, converter: object, disk_key: str) -> object:
         except ValueError:
             names = ", ".join(member.value for member in DiscoveryExecutionMode)
             raise ValueError(f"{disk_key} must be one of {names}, got {raw!r}") from None
-    if converter in ("millis", "positive", "port"):
-        upper = 65535 if converter == "port" else None
-        if (
-            not isinstance(raw, int) or isinstance(raw, bool) or raw < 1
-            or (upper is not None and raw > upper)
-        ):
-            bound = f"between 1 and {upper}" if upper else ">= 1"
-            raise ValueError(f"{disk_key} must be an integer {bound}, got {raw!r}")
-        return timedelta(milliseconds=raw) if converter == "millis" else raw
+    if converter in ("positive_duration", "duration_ms"):
+        duration = parse_duration(raw)
+        millis = duration / timedelta(milliseconds=1)
+        if converter == "positive_duration":
+            if millis <= 0:
+                raise ValueError(f"{disk_key} must be greater than zero, got {raw!r}")
+            return duration
+        # A provider takes its timeout in whole milliseconds.
+        if millis < 1 or millis != int(millis):
+            raise ValueError(
+                f"{disk_key} must be a whole number of milliseconds, at least 1ms, got {raw!r}"
+            )
+        return int(millis)
+    if converter == "port":
+        if not isinstance(raw, int) or isinstance(raw, bool) or not 1 <= raw <= 65535:
+            raise ValueError(f"{disk_key} must be an integer between 1 and 65535, got {raw!r}")
+        return raw
     if converter == "strings":
         if (
             not isinstance(raw, list) or not raw
@@ -495,17 +503,16 @@ def _convert(raw: object, converter: object, disk_key: str) -> object:
 
 
 def _aws_filters(raw: object, disk_key: str) -> Dict[str, List[str]]:
-    """``[{name: tag:role, values: [aerospike]}, ...]`` as a name -> values map."""
-    if not isinstance(raw, list) or not raw:
-        raise ValueError(f"{disk_key} must be a non-empty list of {{name, values}}, got {raw!r}")
+    """``{"tag:role": [aerospike], ...}``: each filter name with its values."""
+    if not isinstance(raw, Mapping) or not raw:
+        raise ValueError(
+            f"{disk_key} must be a non-empty mapping of filter name to values, got {raw!r}"
+        )
     filters: Dict[str, List[str]] = {}
-    for entry in raw:
-        if (
-            not isinstance(entry, Mapping) or set(entry) != {"name", "values"}
-            or not isinstance(entry["name"], str)
-        ):
-            raise ValueError(f"{disk_key} entry must be {{name, values}}, got {entry!r}")
-        filters[entry["name"]] = _convert(entry["values"], "strings", f"{disk_key} values")
+    for name, values in raw.items():
+        if not isinstance(name, str) or not name:
+            raise ValueError(f"{disk_key} names must be non-empty strings, got {name!r}")
+        filters[name] = _convert(values, "strings", f"{disk_key}.{name}")
     return filters
 
 

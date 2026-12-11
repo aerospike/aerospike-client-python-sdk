@@ -201,8 +201,8 @@ bounds them with its `timeout`.
 
 ## In the SDK config file
 
-Both settings have a block in each `system:` profile. The keys use
-milliseconds, as the spelling shared across Aerospike SDKs does:
+Both settings have a block in each `system:` profile. Times are written with
+a unit, like every other time in the file:
 
 ```yaml
 system:
@@ -211,15 +211,15 @@ system:
       provider: dns              # static (default), dns or aws-tags
       merge_policy: discovery_only
       execution_mode: tend       # thread (default) or tend
-      refresh_interval_ms: 30000
-      refresh_timeout_ms: 10000
-      tend_refresh_deadline_ms: 100
+      refresh_interval: 30s
+      refresh_timeout: 10s
+      tend_refresh_deadline: 100ms
       dns:
         names: [_aerospike._tcp.prod.example.com]
         record_type: srv         # a (default) or srv
         port: 3000
         tls_name: prod
-        timeout_ms: 80
+        timeout: 80ms
         servers: ["10.0.0.53:53"]
     translation:
       provider: port-map         # static-map (default), port-map or pass-through
@@ -236,10 +236,10 @@ The AWS provider takes an `aws` block instead of `dns`:
       aws:
         region: us-west-2
         filters:
-          - {name: "tag:aerospike-cluster", values: [prod]}
+          "tag:aerospike-cluster": [prod]
         address_field: private_ip  # private_ip, public_ip, private_dns or public_dns
         port: 3000
-        timeout_ms: 80
+        timeout: 80ms
 ```
 
 The file layers over the code per field, like every other `system:` setting:

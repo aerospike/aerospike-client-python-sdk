@@ -208,15 +208,15 @@ system:
       provider: dns
       merge_policy: discovery_only
       execution_mode: tend
-      refresh_interval_ms: 60000
-      refresh_timeout_ms: 5000
-      tend_refresh_deadline_ms: 80
+      refresh_interval: 1m
+      refresh_timeout: 5s
+      tend_refresh_deadline: 80ms
       dns:
         names: [_aerospike._tcp.prod.example.com]
         record_type: SRV
         port: 3100
         tls_name: prod
-        timeout_ms: 40
+        timeout: 40ms
         servers: ["10.0.0.53:53"]
 """
 
@@ -228,11 +228,11 @@ system:
       aws:
         region: us-west-2
         filters:
-          - {name: "tag:role", values: [aerospike]}
-          - {name: "tag:env", values: [prod, staging]}
+          "tag:role": [aerospike]
+          "tag:env": [prod, staging]
         address_field: public_dns
         port: 3100
-        timeout_ms: 200
+        timeout: 200ms
         endpoint: http://127.0.0.1:9999
 """
 
@@ -291,10 +291,16 @@ class TestDiscoveryBlock:
         ("provider: dns\n      dns: {names: [x.example.com], port: 70000}",
          "between 1 and 65535"),
         ("provider: static\n      dns: {names: [x.example.com]}", "applies only to provider dns"),
-        ("provider: aws-tags\n      aws: {region: us-west-2, filters: [{name: x}]}",
-         "entry must be {name, values}"),
+        ("provider: dns\n      dns: {names: [x.example.com], timeout: 80}",
+         "duration must be a string"),
+        ("provider: dns\n      dns: {names: [x.example.com], timeout: 500us}",
+         "must be a whole number of milliseconds"),
+        ("provider: aws-tags\n      aws: {region: us-west-2, filters: [{name: x, values: [y]}]}",
+         "must be a non-empty mapping of filter name to values"),
+        ("provider: aws-tags\n      aws: {region: us-west-2, filters: {'tag:role': aerospike}}",
+         "filters.tag:role must be a non-empty list of strings"),
         ("provider: aws-tags\n      aws: {region: us-west-2, filters: "
-         "[{name: instance-state-name, values: [stopped]}]}",
+         "{instance-state-name: [stopped]}}",
          "the provider adds instance-state-name=running"),
     ])
     def test_a_bad_provider_is_skipped_whole_and_the_rest_applies(self, block, reason, caplog):
@@ -312,24 +318,26 @@ class TestDiscoveryBlock:
     def test_a_bad_scalar_is_skipped_alone(self, caplog):
         text = (
             "system:\n  DEFAULT:\n    discovery:\n      provider: static\n"
-            "      refresh_interval_ms: 0\n      merge_policy: sometimes\n"
+            "      refresh_interval: 0s\n      refresh_timeout: 10000\n"
+            "      merge_policy: sometimes\n"
         )
         with caplog.at_level(logging.WARNING):
             discovery = _profile(text).discovery
         assert discovery == DiscoverySettings(provider=FileSeedProvider("static"))
-        assert "refresh_interval_ms must be an integer >= 1" in caplog.text
+        assert "refresh_interval must be greater than zero" in caplog.text
+        assert "refresh_timeout" in caplog.text and "duration must be a string" in caplog.text
         assert "merge_policy must be one of merge, replace, discovery_only" in caplog.text
 
     def test_unknown_keys_are_drops(self):
         text = (
-            "system:\n  DEFAULT:\n    discovery:\n      refresh_ms: 10\n"
+            "system:\n  DEFAULT:\n    discovery:\n      refresh_interval_ms: 10\n"
             "      provider: dns\n"
             f"      dns: {{names: [x.example.com], servers: {_DNS_SERVERS}, ttl: 5}}\n"
         )
         with _collect_drops() as dropped:
             discovery = _profile(text).discovery
         assert sorted(dropped) == [
-            "key DEFAULT.discovery.dns.ttl", "key DEFAULT.discovery.refresh_ms",
+            "key DEFAULT.discovery.dns.ttl", "key DEFAULT.discovery.refresh_interval_ms",
         ]
         assert discovery.provider == FileSeedProvider(
             "dns", {"names": ["x.example.com"], "servers": _DNS_SERVERS},
@@ -338,7 +346,7 @@ class TestDiscoveryBlock:
     def test_a_mode_the_file_provider_does_not_run_in_is_skipped(self, caplog):
         text = "system:\n  DEFAULT:\n    discovery:\n      execution_mode: tend\n" + (
             "      provider: aws-tags\n"
-            "      aws: {region: us-west-2, filters: [{name: 'tag:role', values: [aerospike]}]}\n"
+            "      aws: {region: us-west-2, filters: {'tag:role': [aerospike]}}\n"
         )
         with caplog.at_level(logging.WARNING):
             discovery = _profile(text).discovery
