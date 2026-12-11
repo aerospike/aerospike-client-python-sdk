@@ -431,7 +431,7 @@ class Cluster(ClusterBase["Session", "TransactionalSession", Node]):
                 scheme with every command recorded.
 
         Raises:
-            AerospikeError: With ``PARAMETER_ERROR`` when a loaded configuration
+            InvalidArgumentError: With ``PARAMETER_ERROR`` when a loaded configuration
                 file sets ``metrics.enabled``; the file owns the switch.
 
         Example::
@@ -460,7 +460,7 @@ class Cluster(ClusterBase["Session", "TransactionalSession", Node]):
         scheduled on the running loop.
 
         Raises:
-            AerospikeError: With ``PARAMETER_ERROR`` when a loaded configuration
+            InvalidArgumentError: With ``PARAMETER_ERROR`` when a loaded configuration
                 file sets ``metrics.enabled``; the file owns the switch.
             RuntimeError: If called off the event loop's thread while
                 metrics are enabled and an exporter is registered.

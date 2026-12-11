@@ -38,7 +38,7 @@ from aerospike_native import (
 
 from aerospike_native import DiscoveryExecutionMode as PncDiscoveryExecutionMode
 
-from aerospike_sdk.exceptions import AerospikeError
+from aerospike_sdk.exceptions import InvalidArgumentError
 
 SeedProvider = Union[
     StaticSeedCandidateProvider,
@@ -185,7 +185,7 @@ def check_execution_mode(
     """Refuse an execution mode *provider* does not run in.
 
     Raises:
-        AerospikeError: With ``PARAMETER_ERROR``.
+        InvalidArgumentError: With ``PARAMETER_ERROR``.
     """
     mode_of_provider = required_mode(provider)
     if mode is None or mode_of_provider is None or mode is mode_of_provider:
@@ -193,7 +193,7 @@ def check_execution_mode(
     label = (
         provider.name if isinstance(provider, FileSeedProvider) else type(provider).__name__
     )
-    raise AerospikeError(
+    raise InvalidArgumentError(
         f"Seed candidate provider {label} runs in execution_mode {mode_of_provider} "
         f"only, not {mode}; omit execution_mode or set {mode_of_provider}",
         result_code=ResultCode.PARAMETER_ERROR,
@@ -264,7 +264,7 @@ class DiscoverySettings:
         """Apply the fields that are set to *policy*.
 
         Raises:
-            AerospikeError: With ``PARAMETER_ERROR``, if
+            InvalidArgumentError: With ``PARAMETER_ERROR``, if
                 :attr:`execution_mode` is a mode the provider does not run in.
             ValueError: If a provider named by a file has an invalid option.
         """

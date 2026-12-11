@@ -385,7 +385,7 @@ class Cluster(ClusterBase["Session", "TransactionalSession", Node]):
                 scheme with every command recorded.
 
         Raises:
-            AerospikeError: With ``PARAMETER_ERROR`` when a loaded configuration
+            InvalidArgumentError: With ``PARAMETER_ERROR`` when a loaded configuration
                 file sets ``metrics.enabled``; the file owns the switch.
 
         Example::
@@ -408,7 +408,7 @@ class Cluster(ClusterBase["Session", "TransactionalSession", Node]):
         closed -- their lifecycle belongs to the application.
 
         Raises:
-            AerospikeError: With ``PARAMETER_ERROR`` when a loaded configuration
+            InvalidArgumentError: With ``PARAMETER_ERROR`` when a loaded configuration
                 file sets ``metrics.enabled``; the file owns the switch.
 
         Example::

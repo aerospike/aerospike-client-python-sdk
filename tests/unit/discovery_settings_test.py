@@ -23,7 +23,6 @@ import pytest
 from aerospike_native import DiscoveryExecutionMode as PncDiscoveryExecutionMode
 
 from aerospike_sdk import (
-    AerospikeError,
     AwsAddressField,
     AwsEc2TagSeedCandidateProvider,
     ClusterDefinition,
@@ -31,6 +30,7 @@ from aerospike_sdk import (
     DnsRecordType,
     DnsSeedCandidateProvider,
     Host,
+    InvalidArgumentError,
     PassThroughAddressTranslator,
     PortMapAddressTranslator,
     ResultCode,
@@ -126,14 +126,14 @@ class TestWithSeedDiscovery:
 
     def test_aws_provider_in_tend_mode_is_refused(self):
         provider = AwsEc2TagSeedCandidateProvider("us-west-2", {"tag:role": ["aerospike"]})
-        with pytest.raises(AerospikeError, match="thread only") as exc_info:
+        with pytest.raises(InvalidArgumentError, match="thread only") as exc_info:
             ClusterDefinition("localhost", 3000).with_seed_discovery(
                 provider, execution_mode=DiscoveryExecutionMode.TEND,
             )
         assert exc_info.value.result_code == ResultCode.PARAMETER_ERROR
 
     def test_periodic_subclass_in_tend_mode_is_refused(self):
-        with pytest.raises(AerospikeError, match="thread only") as exc_info:
+        with pytest.raises(InvalidArgumentError, match="thread only") as exc_info:
             ClusterDefinition("localhost", 3000).with_seed_discovery(
                 PeriodicRegistryProvider(), execution_mode=DiscoveryExecutionMode.TEND,
             )

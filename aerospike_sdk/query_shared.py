@@ -159,7 +159,7 @@ from aerospike_sdk.implicit_txn import (
     implicit_txn_enabled,
 )
 from aerospike_sdk.exceptions import (
-    AerospikeError,
+    InvalidArgumentError,
     _convert_pnc_exception,
     _result_code_to_exception,
 )
@@ -1821,12 +1821,12 @@ class _QueryBuilderBase:
         closed before it was called. Safe to call more than once.
 
         Raises:
-            AerospikeError: With ``PARAMETER_ERROR`` when a write segment
+            InvalidArgumentError: With ``PARAMETER_ERROR`` when a write segment
                 carries no operations. Nothing in the chain is sent.
         """
         self._finalize_current_spec()
         if self._empty_write_verb is not None:
-            raise AerospikeError(
+            raise InvalidArgumentError(
                 f"{self._empty_write_verb}() has no bins to write: add at least "
                 "one bin with put() or bin() before execute()",
                 result_code=ResultCode.PARAMETER_ERROR,

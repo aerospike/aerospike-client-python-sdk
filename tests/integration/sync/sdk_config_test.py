@@ -29,7 +29,7 @@ import time
 import pytest
 
 from aerospike_sdk import Behavior, DataSet
-from aerospike_sdk.exceptions import AerospikeError, ResultCode
+from aerospike_sdk.exceptions import AerospikeError, InvalidArgumentError, ResultCode
 from aerospike_sdk.metrics import MetricsPolicy
 from aerospike_sdk.policy import SystemSettings, TransactionSettings
 from aerospike_sdk.policy.system_settings import MetricsSettings
@@ -263,7 +263,7 @@ def test_the_file_owns_the_switch_it_sets(aerospike_host, tmp_path):
     path = _write(tmp_path, "sdk.yaml", "system:\n  DEFAULT:\n    metrics:\n      enabled: false\n")
     with _sdk_config_env(path):
         with apply_general_auth(ClusterDefinition(host, port)).connect() as cluster:
-            with pytest.raises(AerospikeError) as info:
+            with pytest.raises(InvalidArgumentError) as info:
                 cluster.enable_metrics()
             assert info.value.result_code == ResultCode.PARAMETER_ERROR
             assert cluster.metrics_enabled() is False

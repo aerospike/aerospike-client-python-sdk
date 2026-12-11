@@ -17,7 +17,7 @@
 
 import pytest
 from aerospike_sdk import DataSet
-from aerospike_sdk.exceptions import AerospikeError, ResultCode
+from aerospike_sdk.exceptions import AerospikeError, InvalidArgumentError, ResultCode
 from tests.integration.namespace import general_namespace
 
 _WRITE_VERBS = ("upsert", "insert", "update", "replace", "replace_if_exists")
@@ -40,6 +40,7 @@ def keys(session):
 
 
 def _assert_parameter_error(excinfo, verb="upsert"):
+    assert isinstance(excinfo.value, InvalidArgumentError)
     assert excinfo.value.result_code == ResultCode.PARAMETER_ERROR
     assert verb in str(excinfo.value)
 

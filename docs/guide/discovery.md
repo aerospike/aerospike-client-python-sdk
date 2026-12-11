@@ -37,10 +37,14 @@ per `merge_policy`:
 | `DISCOVERY_ONLY` | the provider's, falling back to the definition's when it returns none |
 
 Create the definition with `hosts=[]` to rely on the provider alone. A refresh
-that fails or returns nothing keeps the previous seeds, so a discovery outage
-never empties a running client's seed list. When the provider fails at
-connect, or returns no host, and no seed is left to try, `connect()` raises
-`SeedDiscoveryError`.
+that fails keeps the previous seeds, so a provider error never empties a
+running client's seed list. A refresh that returns no host is an answer, not a
+failure, and is merged like any other: under `MERGE` and `DISCOVERY_ONLY` the
+definition's hosts remain, and under `REPLACE` the client has no seed until a
+later refresh returns hosts. A client that is already connected keeps its
+nodes either way; seeds matter only when it has to find the cluster again.
+When the provider fails at connect, or returns no host, and no seed is left to
+try, `connect()` raises `SeedDiscoveryError`.
 
 ### Providers
 
