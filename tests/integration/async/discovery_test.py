@@ -174,7 +174,7 @@ class TestDiscoveryConfigBlock:
             "system:\n  DEFAULT:\n    discovery:\n"
             "      provider: aws-tags\n      merge_policy: discovery_only\n"
             "      aws:\n        region: us-west-2\n"
-            "        filters:\n          - {name: \"tag:role\", values: [aerospike]}\n"
+            "        filters:\n          \"tag:role\": [aerospike]\n"
             f"        port: {_seed(aerospike_host).port}\n"
             f"        endpoint: {endpoint}\n"
         )

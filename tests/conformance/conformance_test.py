@@ -253,6 +253,39 @@ def test_row(row, report, request, tmp_path, monkeypatch, caplog):
 # ---------------------------------------------------------------------------
 
 
+# The fixture set writes a time as integer milliseconds under a ``*_ms`` key
+# and the EC2 filters as a list of ``{name, values}``. The SDK config file
+# writes a time with its unit and the filters as a mapping of name to values.
+_FIXTURE_TIME_KEYS = {
+    "refresh_interval_ms": "refresh_interval",
+    "refresh_timeout_ms": "refresh_timeout",
+    "tend_refresh_deadline_ms": "tend_refresh_deadline",
+    "timeout_ms": "timeout",
+}
+
+
+def _sdk_spelling(block: Dict[str, Any]) -> Dict[str, Any]:
+    """A fixture ``discovery`` block (or its provider block) as the SDK file spells it.
+
+    A value the fixture set gets wrong on purpose is left as it is, for the
+    SDK to refuse.
+    """
+    spelled: Dict[str, Any] = {}
+    for key, value in block.items():
+        if key in _FIXTURE_TIME_KEYS:
+            number = isinstance(value, (int, float)) and not isinstance(value, bool)
+            spelled[_FIXTURE_TIME_KEYS[key]] = f"{value}ms" if number else value
+        elif key in ("dns", "aws") and isinstance(value, dict):
+            spelled[key] = _sdk_spelling(value)
+        elif key == "filters" and isinstance(value, list) and all(
+            isinstance(entry, dict) and set(entry) == {"name", "values"} for entry in value
+        ):
+            spelled[key] = {entry["name"]: entry["values"] for entry in value}
+        else:
+            spelled[key] = value
+    return spelled
+
+
 class ConfigNotApplied(Exception):
     """The row's configuration did not apply whole."""
 
@@ -272,6 +305,8 @@ class SdkConfig:
             ConfigNotApplied: If the SDK rejected or skipped any of it.
         """
         profile = {key: config[key] for key in ("discovery", "translation") if key in config}
+        if isinstance(profile.get("discovery"), dict):
+            profile["discovery"] = _sdk_spelling(profile["discovery"])
         path = self.tmp_path / "aerospike-sdk.yaml"
         path.write_text(yaml.safe_dump({"system": {"DEFAULT": profile}}))
         self.monkeypatch.setenv(ENV_VAR, str(path))
@@ -439,7 +474,7 @@ def provider_row(
     if (row.kind, provider) not in (("dns", "dns"), ("aws-tags", "aws-tags")):
         return Outcome(UNSUPPORTED, f"provider {provider} is not implemented for kind {row.kind}")
 
-    # Point the provider at the fixture server, through the same file keys an
+    # Point the provider at the fixture server, through the file keys an
     # application would use for a resolver or an EC2 endpoint.
     block_name = "dns" if provider == "dns" else "aws"
     block = dict(discovery[block_name])
