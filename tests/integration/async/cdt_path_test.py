@@ -36,6 +36,7 @@ from aerospike_sdk import (
     LoopVarPart,
     MapReturnType,
     SelectFlags,
+    capabilities,
 )
 from aerospike_sdk.exceptions import AerospikeError
 from tests.integration.namespace import general_namespace
@@ -1081,8 +1082,9 @@ class TestFilterAfterIndexStep:
     one byte late, so it is the first byte of the next entry's key. Every
     other step restores the cursors first. Both forms below compile to the
     same context chain; the builder cannot express it, so the operation
-    factory stands in. Strict, so the fix flips these to failures and the
-    markers come off.
+    factory stands in. Servers from 8.2.1.2 on restore the cursors and must
+    pass. Older servers are expected to fail, strictly, so a fix that reaches
+    an older release fails the run until the cutoff moves.
     """
 
     _DEFECT = (
@@ -1090,6 +1092,14 @@ class TestFilterAfterIndexStep:
         "follows a map index or rank context; map_key and map_keys_in restore "
         "the cursors and are correct"
     )
+
+    _FIXED_IN = (8, 2, 1, 2)
+
+    def _expect_defect_before_fix(self, request, cluster, **xfail_kwargs):
+        if capabilities.version_key(cluster.server_version()) < self._FIXED_IN:
+            request.applymarker(
+                pytest.mark.xfail(strict=True, reason=self._DEFECT, **xfail_kwargs)
+            )
 
     @staticmethod
     async def _select_after_map_index(session, n):
@@ -1102,8 +1112,8 @@ class TestFilterAfterIndexStep:
         )
         return await (await session.query(k).add_operation(select).execute()).first_or_raise()
 
-    @pytest.mark.xfail(strict=True, raises=AerospikeError, reason=_DEFECT)
-    async def test_operation_filter_after_map_index(self, cluster):
+    async def test_operation_filter_after_map_index(self, request, cluster):
+        self._expect_defect_before_fix(request, cluster, raises=AerospikeError)
         result = await self._select_after_map_index(cluster.create_session(), 44)
         assert result.record.bins["m"] == [15]
 
@@ -1121,9 +1131,9 @@ class TestFilterAfterIndexStep:
             pytest.skip("server no longer returns the truncated reply")
 
     @requires_server_compiled_ael
-    @pytest.mark.xfail(strict=True, reason=_DEFECT)
-    async def test_ael_filter_after_map_index(self, cluster):
+    async def test_ael_filter_after_map_index(self, request, cluster):
         """The same defect through server-compiled AEL is a silent non-match."""
+        self._expect_defect_before_fix(request, cluster)
         session = cluster.create_session()
         k = _key(45)
         await session.delete(k).execute()
